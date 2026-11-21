@@ -66,7 +66,9 @@ Klient sam składa swój system na stronie `/configurator` (`GET/PUT /api/worksp
 
 Rola `system_admin` - ponad zwykłym administratorem. Po zalogowaniu widzi wyłącznie własny panel (`/system`, `app/system_admin.py`): przegląd wszystkich kont (branża, konfiguracja, asystenci, rozmowy, wykorzystane minuty z puli) oraz zarządzanie kontami pokazowymi z ich podglądem. Nie ma dostępu do widoków klienta, a zwykły administrator nie widzi go w swoim panelu i nie może nadać tej roli.
 
-Konto zakłada się wyłącznie z terminala (hasło podajesz interaktywnie, minimum 12 znaków; istniejące konto można awansować):
+Stałe konto `app.admin@trainme.pl` (`SYSTEM_ADMIN_EMAIL` w `app/roles.py`) zakłada sam serwer przy starcie, z hasłem ze zmiennej `SYSTEM_ADMIN_PASSWORD` (minimum 12 znaków). Zmiana tej zmiennej podmienia hasło przy następnym starcie i wylogowuje konto. Tego adresu nie da się zarejestrować ani użyć w panelu administratora czy dla konta pokazowego, nawet gdy zmienna jest pusta.
+
+Kolejne konta zakłada się z terminala (hasło podajesz interaktywnie, minimum 12 znaków; istniejące konto można awansować):
 
 ```
 cd backend
@@ -90,8 +92,6 @@ Strona `/calls_summary` (`/api/calls`) pokazuje rozmowy asystentów: transkrypcj
 
 - Rezerwacja przyjęta przez asystenta ma `bookings.status = "pending"` i `call_id` rozmowy. Termin jest zablokowany od razu, ale właściciel musi ją potwierdzić (`POST /api/bookings/{id}/confirm`, z możliwością poprawienia danych) albo odrzucić (`DELETE /api/bookings/{id}`).
 - Nagrania zapisuje worker głosowy lokalnie do `backend/recordings/call_<id>.ogg` (katalog z `RECORDINGS_DIR`), bez wysyłania do chmury LiveKit. API i worker muszą widzieć ten sam dysk.
-- Konto bez żadnej rozmowy dostaje kilka przykładowych rozmów (bez nagrań) - `_ensure_demo_calls` w `app/calls.py`.
-
 ### Początek rozmowy i statystyki asystentów
 
 - **Początek rozmowy** (`/api/call-settings`, zakładka na `/assistants`): wspólny tekst, od którego zaczyna każdy asystent konta - domyślnie informuje, że to wirtualny asystent i że rozmowa jest nagrywana. Za nim idzie własne powitanie asystenta (domyślnie „W czym mogę pomóc?”). Tu też ustawia się numer przekierowania do człowieka (`users.handoff_number`).

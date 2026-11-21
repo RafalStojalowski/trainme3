@@ -8,7 +8,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Booking, Location, Resource, RoomCleaning, User, cleaner_locations
 from app.models import Session as SessionModel
-from app.roles import ADMINISTRATOR, MANAGER_ROLES, ROOM_CLEANER, SYSTEM_ADMIN
+from app.roles import ADMINISTRATOR, MANAGER_ROLES, ROOM_CLEANER, SYSTEM_ADMIN, is_reserved_email
 from app.schemas import AdminStatsOut, AdminUserCreate, AdminUserOut, AdminUserUpdate, PathId
 from app.security import hash_password
 
@@ -86,7 +86,7 @@ def get_stats(db: DbSession = Depends(get_db)):
 
 @router.post("/users", response_model=AdminUserOut, status_code=status.HTTP_201_CREATED)
 def create_user(payload: AdminUserCreate, db: DbSession = Depends(get_db)):
-    if db.scalar(select(User).where(User.email == payload.email)):
+    if is_reserved_email(payload.email) or db.scalar(select(User).where(User.email == payload.email)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
     full_name = payload.full_name.strip()

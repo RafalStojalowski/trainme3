@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session as DbSession
 from app.auth import demo_account_out, get_current_demo_account, get_current_system_admin
 from app.database import get_db
 from app.models import DemoAccount, DemoAssistant, DemoBooking, DemoLocation, User
+from app.roles import is_reserved_email
 from app.schemas import (
     DEMO_MAX_BOOKINGS,
     DEMO_MAX_NIGHTS,
@@ -131,7 +132,7 @@ def create_demo_account(
 ):
     email = payload.email.lower()
     # Adres nie może kolidować z kontem systemu - logowanie sprawdza najpierw zwykłych użytkowników.
-    if db.scalar(select(User.id).where(func.lower(User.email) == email)) or db.scalar(
+    if is_reserved_email(email) or db.scalar(select(User.id).where(func.lower(User.email) == email)) or db.scalar(
         select(DemoAccount.id).where(func.lower(DemoAccount.email) == email)
     ):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")

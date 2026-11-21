@@ -95,12 +95,9 @@ def get_call_stats(
     current_user: User = Depends(get_current_manager),
     db: DbSession = Depends(get_db),
 ):
-    # Konta bez rozmów dostają przykładowe (tak jak na stronie podsumowań), żeby statystyki miały co pokazać.
-    from app.assistants import _ensure_demo_data
-    from app.calls import _ensure_demo_calls
+    from app.assistants import ensure_client_usage
 
-    _ensure_demo_data(db, current_user)
-    _ensure_demo_calls(db, current_user)
+    ensure_client_usage(db, current_user)
 
     query = select(Call).where(Call.user_id == current_user.id, Call.status != "in_progress")
     if days:

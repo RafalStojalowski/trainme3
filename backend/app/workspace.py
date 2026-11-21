@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
-from app.assistants import _ensure_demo_data
+from app.assistants import ensure_client_usage
 from app.auth import get_current_manager, get_current_user
 from app.database import get_db
 from app.models import AccountModule, ClientUsage, User
@@ -97,7 +97,7 @@ def _workspace_out(db: DbSession, user: User, workspace: Workspace) -> Workspace
 @router.get("", response_model=WorkspaceOut)
 def get_workspace(current_user: User = Depends(get_current_user), db: DbSession = Depends(get_db)):
     if current_user.role in MANAGER_ROLES:
-        _ensure_demo_data(db, current_user)
+        ensure_client_usage(db, current_user)
     return _workspace_out(db, current_user, load_workspace(db, owner_id_for(current_user)))
 
 
@@ -111,7 +111,7 @@ def update_workspace(
     current_user: User = Depends(get_current_manager),
     db: DbSession = Depends(get_db),
 ):
-    _ensure_demo_data(db, current_user)
+    ensure_client_usage(db, current_user)
     previous = load_workspace(db, current_user.id)
 
     # Typ lokali wybrany wcześniej zostaje dozwolony, nawet jeśli nie jest już oferowany nowym klientom.

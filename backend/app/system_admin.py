@@ -6,17 +6,57 @@ Zarządzanie kontami pokazowymi jest w app/demo.py (/api/system/demo-accounts).
 import datetime
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session as DbSession
 
 from app.auth import get_current_system_admin
+from app.config import settings
 from app.database import get_db
 from app.models import AccountModule, Assistant, Booking, Call, ClientUsage, DemoAccount, Location, Resource, User
+from app.models import Session as SessionModel
 from app.modules import load_workspace
-from app.roles import ADMINISTRATOR, CLIENT, MANAGER_ROLES, ROOM_CLEANER, SYSTEM_ADMIN
+from app.roles import ADMINISTRATOR, CLIENT, MANAGER_ROLES, ROOM_CLEANER, SYSTEM_ADMIN, SYSTEM_ADMIN_EMAIL
 from app.schemas import SystemOverviewOut, SystemUserOut
+from app.security import hash_password, verify_password
 
 router = APIRouter(prefix="/api/system", tags=["system"], dependencies=[Depends(get_current_system_admin)])
+
+MIN_SYSTEM_ADMIN_PASSWORD_LENGTH = 12
+
+
+def ensure_system_admin(db: DbSession) -> None:
+    """Zakłada (albo naprawia) stałe konto administratora systemu - wywoływane przy starcie serwera.
+
+    Hasło pochodzi z SYSTEM_ADMIN_PASSWORD; jego zmiana w ustawieniach podmienia hasło przy następnym
+    starcie i wylogowuje to konto ze wszystkich urządzeń.
+    """
+    password = settings.system_admin_password
+    if not password:
+        return
+    if len(password) < MIN_SYSTEM_ADMIN_PASSWORD_LENGTH:
+        raise RuntimeError(f"SYSTEM_ADMIN_PASSWORD musi mieć co najmniej {MIN_SYSTEM_ADMIN_PASSWORD_LENGTH} znaków.")
+
+    user = db.scalar(select(User).where(func.lower(User.email) == SYSTEM_ADMIN_EMAIL))
+    if not user:
+        db.add(
+            User(
+                email=SYSTEM_ADMIN_EMAIL,
+                full_name="Administrator systemu",
+                hashed_password=hash_password(password),
+                role=SYSTEM_ADMIN,
+            )
+        )
+        db.commit()
+        return
+
+    if user.role == SYSTEM_ADMIN and verify_password(password, user.hashed_password):
+        return
+    user.role = SYSTEM_ADMIN
+    user.employer_id = None
+    user.hashed_password = hash_password(password)
+    # Zmienione hasło albo przejęte wcześniej konto - stare sesje przestają działać.
+    db.execute(delete(SessionModel).where(SessionModel.user_id == user.id))
+    db.commit()
 
 
 def _utc(value: datetime.datetime | None) -> datetime.datetime | None:

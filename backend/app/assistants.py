@@ -56,118 +56,12 @@ from app.voice.telephony import sync_phone_numbers
 
 router =APIRouter(prefix="/api", tags=["assistants"])
 
-ROOM_TEMPLATE = [
-    ("Pokój Standard", 2, 250.0, "Wi-Fi, TV, prywatna łazienka"),
-    ("Pokój Comfort", 2, 320.0, "Wi-Fi, TV, klimatyzacja, minibar"),
-    ("Apartament Rodzinny", 4, 480.0, "Wi-Fi, TV, aneks kuchenny, pralka"),
-    ("Studio", 1, 190.0, "Wi-Fi, TV, aneks kuchenny"),
-]
 
-GUEST_NAMES = [
-    "Marta Kowalska", "Piotr Zieliński", "Anna Nowak", "Tomasz Wiśniewski",
-    "Katarzyna Lewandowska", "Michał Wójcik", "Agnieszka Kamińska", "Paweł Dąbrowski",
-    "Magdalena Zając", "Krzysztof Szymański",
-]
-
-# (check_in_offset, check_out_offset) w dniach względem dzisiejszej daty - zróżnicowane,
-# żeby na liście rezerwacji było widać zarówno zakończone, trwające, jak i nadchodzące pobyty.
-RESERVATION_OFFSET_POOL = [
-    (-18, -14),
-    (-6, -3),
-    (-1, 2),
-    (4, 7),
-    (12, 16),
-    (25, 30),
-]
-
-
-def _ensure_demo_data(db: DbSession, user: User) -> None:
+def ensure_client_usage(db: DbSession, user: User) -> None:
+    """Licznik minut konta - pusty, dopóki konfigurator nie ustali puli (PUT /api/workspace)."""
     if db.scalar(select(ClientUsage).where(ClientUsage.user_id == user.id)):
         return
-
-    apartament = Location(
-        user_id=user.id,
-        name="Apartament Stare Miasto",
-        address="ul. Floriańska 15, Kraków",
-        description="Klimatyczny apartament w sercu krakowskiego Starego Miasta, blisko Rynku Głównego.",
-        latitude=50.0614,
-        longitude=19.9372,
-    )
-    dom = Location(
-        user_id=user.id,
-        name="Dom nad Jeziorem",
-        address="Giżycko, Mazury",
-        description="Przestronny dom z prywatnym pomostem, idealny na wypoczynek nad wodą.",
-        latitude=54.0288,
-        longitude=21.7666,
-    )
-    loft = Location(
-        user_id=user.id,
-        name="Loft Praga",
-        address="ul. Ząbkowska 20, Warszawa",
-        description="Industrialny loft na warszawskiej Pradze, w pobliżu klimatycznych knajpek i galerii.",
-        latitude=52.2515,
-        longitude=21.0364,
-    )
-    extra_locations = [
-        Location(user_id=user.id, name=name, address=address, description=f"{name} - komfortowy obiekt na wynajem w atrakcyjnej lokalizacji.", latitude=lat, longitude=lng)
-        for name, address, lat, lng in [
-            ("Apartament Rynek", "Rynek 5, Wrocław", 51.1079, 17.0385),
-            ("Rezydencja Długi Targ", "ul. Długi Targ 10, Gdańsk", 54.3520, 18.6466),
-            ("Loft Stary Rynek", "Stary Rynek 8, Poznań", 52.4064, 16.9252),
-            ("Górska Chata", "ul. Krupówki 22, Zakopane", 49.2992, 19.9496),
-            ("Apartament nad Morzem", "ul. Monte Cassino 12, Sopot", 54.4418, 18.5601),
-            ("Domek w Górach", "Wisła, Beskidy", 49.6423, 18.8514),
-            ("Kamienica Staromiejska", "Rynek Staromiejski 3, Toruń", 53.0138, 18.5981),
-        ]
-    ]
-    all_locations = [apartament, dom, loft, *extra_locations]
-    db.add_all(all_locations)
-    db.flush()
-
-    assistant = Assistant(
-        user_id=user.id,
-        name=ASSISTANT_NAME,
-        status="active",
-        voice=ASSISTANT_VOICE,
-        traits="Uprzejmy i rzeczowy, podaje fakty o cenach i dostępności, nie narzuca dodatkowych usług. "
-        "Nie negocjuje cen — kieruje takie pytania do właściciela.",
-        minutes_used=742,
-    )
-    db.add(assistant)
-    db.flush()
-
-    # Demo rezerwacje: część przyjęta przez asystenta, część ręczna - żeby strona
-    # rezerwacji miała sporo zróżnicowanych danych do przeglądania i filtrowania.
-    assistant_cycle = [assistant.id, assistant.id, None]
-
-    today = date.today()
-    reservation_index = 0
-    for location in all_locations:
-        rooms = [
-            Resource(location_id=location.id, name=name, capacity=capacity, price=price, description=amenities)
-            for name, capacity, price, amenities in ROOM_TEMPLATE
-        ]
-        db.add_all(rooms)
-        db.flush()
-
-        for room in rooms[:2]:
-            check_in_offset, check_out_offset = RESERVATION_OFFSET_POOL[reservation_index % len(RESERVATION_OFFSET_POOL)]
-            start_at, end_at = stay_bounds(
-                today + timedelta(days=check_in_offset), today + timedelta(days=check_out_offset)
-            )
-            db.add(
-                Booking(
-                    resource_id=room.id,
-                    guest_name=GUEST_NAMES[reservation_index % len(GUEST_NAMES)],
-                    start_at=start_at,
-                    end_at=end_at,
-                    assistant_id=assistant_cycle[reservation_index % len(assistant_cycle)],
-                )
-            )
-            reservation_index += 1
-
-    db.add(ClientUsage(user_id=user.id, minutes_used=742, minutes_included=1500))
+    db.add(ClientUsage(user_id=user.id, minutes_used=0, minutes_included=0))
     db.commit()
 
 
@@ -202,7 +96,7 @@ ASSISTANT_VOICE = "Wojciech"
 
 def account_assistant(db: DbSession, user: User) -> Assistant:
     """Asystent konta - tworzony przy pierwszym użyciu, jeśli jeszcze go nie ma."""
-    _ensure_demo_data(db, user)
+    ensure_client_usage(db, user)
     assistant = db.scalar(select(Assistant).where(Assistant.user_id == user.id).order_by(Assistant.id).limit(1))
     if assistant:
         return assistant
@@ -261,7 +155,7 @@ def update_assistant(
 
 @router.get("/locations", response_model=list[LocationOut], dependencies=[Depends(require_module(VENUES))])
 def list_locations(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
-    _ensure_demo_data(db, current_user)
+    ensure_client_usage(db, current_user)
 
     return db.scalars(
         select(Location).where(*visible_location_conditions(db, current_user)).order_by(Location.id)
@@ -355,7 +249,7 @@ def get_location_detail(
     current_user: User = Depends(get_current_manager),
     db: DbSession = Depends(get_db),
 ):
-    _ensure_demo_data(db, current_user)
+    ensure_client_usage(db, current_user)
     return _location_detail_out(db, _get_location_with_resources(db, current_user, location_id))
 
 
@@ -474,7 +368,7 @@ def delete_resource(
 
 @router.get("/resources", response_model=list[ResourceOption], dependencies=[Depends(require_module(VENUES))])
 def list_resources(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
-    _ensure_demo_data(db, current_user)
+    ensure_client_usage(db, current_user)
 
     rows = db.execute(
         select(Resource.id, Resource.name, Location.id, Location.name, Resource.is_active)
@@ -496,7 +390,7 @@ def list_resources(current_user: User = Depends(get_current_manager), db: DbSess
 
 @router.get("/bookings", response_model=list[BookingDetailOut], dependencies=[Depends(require_module(RESERVATIONS))])
 def list_bookings(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
-    _ensure_demo_data(db, current_user)
+    ensure_client_usage(db, current_user)
     return _booking_details(db, current_user)
 
 
@@ -792,7 +686,7 @@ def list_free_slots(
 
 @router.get("/usage/me", response_model=UsageOut)
 def get_usage(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
-    _ensure_demo_data(db, current_user)
+    ensure_client_usage(db, current_user)
 
     usage = db.scalar(select(ClientUsage).where(ClientUsage.user_id == current_user.id))
     return usage

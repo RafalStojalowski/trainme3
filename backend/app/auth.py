@@ -8,7 +8,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import DemoAccount, DemoSession, User
 from app.models import Session as SessionModel
-from app.roles import ADMINISTRATOR, CLEANING_ROLES, CLIENT, MANAGER_ROLES, SYSTEM_ADMIN
+from app.roles import ADMINISTRATOR, CLEANING_ROLES, CLIENT, MANAGER_ROLES, SYSTEM_ADMIN, is_reserved_email
 from app.schemas import DemoAccountOut, PasswordChange, ProfileUpdate, UserCreate, UserLogin, UserOut
 from app.request_guard import CSRF_HEADER
 from app.security import (
@@ -174,8 +174,10 @@ get_current_system_admin = require_roles(SYSTEM_ADMIN)
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def register(payload: UserCreate, db: DbSession = Depends(get_db)):
-    existing = db.scalar(select(User).where(User.email == payload.email)) or db.scalar(
-        select(DemoAccount).where(DemoAccount.email == payload.email)
+    existing = (
+        is_reserved_email(payload.email)
+        or db.scalar(select(User).where(User.email == payload.email))
+        or db.scalar(select(DemoAccount).where(DemoAccount.email == payload.email))
     )
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")

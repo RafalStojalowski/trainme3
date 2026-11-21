@@ -34,7 +34,6 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id')
     )
     # ### end Alembic commands ###
-    op.bulk_insert(greetings_table, [{"text": "Siema kurwa"}])
 
 
 def downgrade() -> None:

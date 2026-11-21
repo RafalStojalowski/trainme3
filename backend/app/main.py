@@ -1,9 +1,7 @@
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from app.admin import promote_configured_admins
 from app.admin import router as admin_router
@@ -18,16 +16,14 @@ from app.calls import router as calls_router
 from app.cleaners import router as cleaners_router
 from app.cleaning import router as cleaning_router
 from app.config import settings
-from app.database import SessionLocal, get_db
+from app.database import SessionLocal
 from app.demo import admin_router as demo_admin_router
 from app.demo import purge_expired_demo_accounts
 from app.demo import router as demo_router
 from app.demo_voice import router as demo_voice_router
+from app.system_admin import ensure_system_admin
 from app.system_admin import router as system_router
-from app.models import Greeting
 from app.request_guard import CSRF_HEADER, guard_requests
-from app.schemas import GreetingOut
-from app.seed import seed_demo_data
 from app.voice.router import router as voice_router
 from app.workspace import router as workspace_router
 
@@ -35,7 +31,7 @@ from app.workspace import router as workspace_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     with SessionLocal() as db:
-        seed_demo_data(db)
+        ensure_system_admin(db)
         promote_configured_admins(db)
         purge_expired_demo_accounts(db)
     yield
@@ -78,9 +74,3 @@ app.include_router(system_router)
 @app.get("/healthz")
 def healthz():
     return {"status": "ok"}
-
-
-@app.get("/api/greeting", response_model=GreetingOut)
-def get_greeting(db: Session = Depends(get_db)):
-    greeting = db.scalar(select(Greeting).limit(1))
-    return greeting
