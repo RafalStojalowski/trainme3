@@ -29,6 +29,107 @@ Sesja ma sliding expiration (domyślnie 7 dni, `SESSION_TTL_MINUTES`) - każde u
 
 Konfiguracja produkcyjna: skopiuj `backend/.env.example` do `backend/.env` i ustaw `ENVIRONMENT=production`, `FRONTEND_ORIGIN` na realny origin frontendu oraz uruchom całość po HTTPS (`SESSION_COOKIE_SECURE=true` wymaga HTTPS, inaczej przeglądarka odrzuci ciasteczko). Domyślnie w `ENVIRONMENT=development` ciasteczko jest bez flagi `Secure`, żeby działało po zwykłym HTTP lokalnie.
 
+### Ochrona żądań (Origin + CSRF)
+
+`app/request_guard.py` sprawdza każde żądanie, zanim trafi do endpointu:
+
+- `Origin` musi być na liście z `FRONTEND_ORIGIN` (kilka adresów po przecinku, np. produkcyjny i `http://localhost:5173`). Obcy origin → 403; żądanie zmieniające stan bez nagłówka `Origin` → 403.
+- POST/PUT/PATCH/DELETE z ciasteczkiem sesji wymaga nagłówka `X-CSRF-Token`. Token jest wyprowadzany z tokena sesji (HMAC), backend odsyła go w nagłówku odpowiedzi dla zalogowanego użytkownika, a frontend dokleja automatycznie (`frontend/src/lib/api.js`). Logowanie i rejestrację chroni samo sprawdzenie Origin.
+
+Lokalnie otwieraj frontend pod adresem wpisanym w `FRONTEND_ORIGIN` - `http://127.0.0.1:5173` albo inny port to dla backendu inny origin.
+
+### Role
+
+Każde konto ma jedną rolę (`users.role`); backend sprawdza ją przy każdym żądaniu (403 przy braku uprawnień), a frontend pokazuje odpowiednią stronę główną.
+
+- `client` - domyślna przy rejestracji: asystenci, lokalizacje, rezerwacje, kalendarz (własne dane).
+- `administrator` - wszystko co klient + panel administratora (`/admin`, `/api/admin/*`) i widok sprzątania własnych obiektów.
+- `room_cleaner` - tylko widok sprzątania (`/cleaning`, `/cleaning/history`, `/cleaning/calendar`, `/api/cleaning/*`) dla obiektów konta, do którego przypisał go administrator (`users.employer_id`). Nie widzi danych gości. Domyślnie sprząta wszystkie budynki tego konta; pracodawca (klient lub administrator) może to zawęzić do wybranych na stronie `/cleaners` (`/api/cleaners`, tabela `cleaner_locations`).
+
+Pierwszego administratora ustawia się w `backend/.env`: `ADMIN_EMAILS=adres@domena.pl` (kilka adresów po przecinku) i restart serwera. Kolejne konta i role nadaje już administrator w panelu.
+
+Pokój wymaga sprzątania, gdy od ostatniego wpisu w `room_cleanings` ktoś się z niego wymeldował.
+Klient może ręcznie oznaczyć pokój jako posprzątany lub do posprzątania (edycja pokoju na `/locations`, `PUT /api/resources/{id}/cleaning`).
+Pokój wymagający sprzątania nie przyjmie pobytu obejmującego dzisiejszy dzień (rezerwacje na przyszłe daty są dozwolone) - dotyczy asystenta głosowego i rezerwacji ręcznych (`app/room_state.py`).
+
+### Konfigurator systemu (moduły i typy lokali)
+
+Klient sam składa swój system na stronie `/configurator` (`GET/PUT /api/workspace`) z modułów zdefiniowanych w `app/modules.py`: wirtualny asystent (zawsze włączony, 1 asystent = 500 minut), baza wiedzy, lokale, kalendarz i rezerwacje, serwis sprzątający. Wybór trafia do tabeli `account_modules`; wyłączony moduł zwraca 403 (`require_module`) i znika z menu, ale jego dane zostają.
+
+- **Typ lokali** (`app/venue_types.py`) - jeden na konto: noclegi (rezerwacja na noce), restauracje, punkty usługowe i gabinety (rezerwacja na godziny). Każdy lokal ma kolumnę `venue_type`; po zmianie typu konto widzi tylko lokale nowego typu, a pozostałe są ukryte (nie usunięte).
+- **Model danych**: `locations` → `resources` (pokój / stolik / stanowisko / specjalista) → `bookings` (`start_at`-`end_at`; pobyt hotelowy to przyjazd 15:00 - wyjazd 11:00). Usługi z czasem trwania i ceną: `offerings` (+ `offering_resources` - kto je wykonuje), edytowane w szczegółach lokalu.
+- **Rezerwacje**: `POST/PATCH /api/bookings` przyjmuje `kind: "night"` (`check_in`, `check_out`) albo `kind: "slot"` (`start_at`, `party_size` lub `offering_id`) - zgodnie z typem lokali konta. `GET /api/free-slots` podpowiada wolne godziny (`app/slots.py`: starty co 15 min w godzinach otwarcia, najmniejszy pasujący zasób).
+- **Główne informacje** (`/business`, `/api/business-profile`) i **szczegóły lokalu** (`/api/locations/{id}/details`): kontakt, godziny otwarcia, dni zamknięte, informacje dla asystenta. Oba dokumenty trafiają do wiedzy asystenta przed każdą rozmową.
+- **Gabinety**: nagrywanie rozmów domyślnie wyłączone (ustawienie w module asystenta), domyślny wstęp nie zapowiada nagrania, a asystent dostaje zasady medyczne (bez dopytywania o objawy, 112 w nagłych przypadkach).
+
+### Administrator systemu
+
+Rola `system_admin` - ponad zwykłym administratorem. Po zalogowaniu widzi wyłącznie własny panel (`/system`, `app/system_admin.py`): przegląd wszystkich kont (branża, konfiguracja, asystenci, rozmowy, wykorzystane minuty z puli) oraz zarządzanie kontami pokazowymi z ich podglądem. Nie ma dostępu do widoków klienta, a zwykły administrator nie widzi go w swoim panelu i nie może nadać tej roli.
+
+Konto zakłada się wyłącznie z terminala (hasło podajesz interaktywnie, minimum 12 znaków; istniejące konto można awansować):
+
+```
+cd backend
+uv run python -m app.cli create-system-admin --email admin@twojadomena.pl
+```
+
+### Środowisko pokazowe (konta demo)
+
+Izolowane środowisko dla potencjalnych klientów: jeden wirtualny asystent (konfiguracja i test rozmowy w przeglądarce, bez telefonu), jeden lokal (rezerwowany w całości) i kalendarz rezerwacji.
+
+- **Osobne dane**: tabele `demo_accounts`, `demo_sessions`, `demo_assistants`, `demo_locations`, `demo_bookings`, `demo_calls` - bez powiązań z danymi systemu. W wersji pokazowej nie ma pokoi: rezerwuje się cały lokal (liczba gości i cena za noc są przy lokalu), w danym terminie najwyżej jedna rezerwacja. API: `/api/demo/*` (`app/demo.py`), strony: `/demo`, `/demo/location`, `/demo/calendar` (`frontend/src/lib/demo/`).
+- **Konta** zakłada tylko administrator systemu (panel `/system/demo`, `POST /api/system/demo-accounts`; podgląd konta: `GET /api/system/demo-accounts/{id}`). Hasło generuje przeglądarka administratora - backend zapisuje wyłącznie skrót i nigdy go nie zwraca; dane logowania administrator przekazuje sam.
+- **Logowanie** tym samym formularzem (`/api/auth/login`): gdy e-maila nie ma wśród użytkowników, sprawdzane są konta pokazowe. Sesja demo trafia do `demo_sessions` - zwykłe API zwraca dla niej 401, a API demo nie przyjmuje zwykłych sesji.
+- **Test rozmowy** na stronie `/demo` (`app/demo_voice.py`, `/api/demo/test/*`) działa jak test w systemie: mowa rozpoznawana w przeglądarce, odpowiedzi Gemini, głos Fish Audio. Asystent zna tylko dane demo i przyjmuje prawdziwe rezerwacje całego lokalu do kalendarza demo (od razu potwierdzone, oznaczone jako „asystent”). Dostępność sprawdza na żywo przy każdym pytaniu i ponownie przy zapisie (jedno polecenie SQL); gdy w terminie nie ma miejsc, proponuje do 3 najbliższych wolnych terminów o tej samej długości pobytu (przesunięcie do 7 dni); za dużej grupy nie przyjmie w żadnym terminie. Głos „Wojciech” to identyfikator modelu z `DEMO_VOICE_ID` w `backend/.env` (puste = głos domyślny). Limit: 50 rozmów na konto.
+- **Historia rozmów** (`/demo/calls`, `/api/demo/calls`, `/api/demo/calls/stats`): każda rozmowa testowa zapisuje się w `demo_calls` przy każdej wymianie zdań - z wynikiem (rezerwacja / przekierowanie / informacja) i czasem trwania.
+- **Czas życia: 7 dni.** Wygasłe konto nie może się zalogować i jest usuwane razem z danymi (przy starcie API i przy otwarciu listy kont w panelu).
+
+### Podsumowania rozmów
+
+Strona `/calls_summary` (`/api/calls`) pokazuje rozmowy asystentów: transkrypcję, nagranie i rezerwacje z rozmowy.
+
+- Rezerwacja przyjęta przez asystenta ma `bookings.status = "pending"` i `call_id` rozmowy. Termin jest zablokowany od razu, ale właściciel musi ją potwierdzić (`POST /api/bookings/{id}/confirm`, z możliwością poprawienia danych) albo odrzucić (`DELETE /api/bookings/{id}`).
+- Nagrania zapisuje worker głosowy lokalnie do `backend/recordings/call_<id>.ogg` (katalog z `RECORDINGS_DIR`), bez wysyłania do chmury LiveKit. API i worker muszą widzieć ten sam dysk.
+- Konto bez żadnej rozmowy dostaje kilka przykładowych rozmów (bez nagrań) - `_ensure_demo_calls` w `app/calls.py`.
+
+### Początek rozmowy i statystyki asystentów
+
+- **Początek rozmowy** (`/api/call-settings`, zakładka na `/assistants`): wspólny tekst, od którego zaczyna każdy asystent konta - domyślnie informuje, że to wirtualny asystent i że rozmowa jest nagrywana. Za nim idzie własne powitanie asystenta (domyślnie „W czym mogę pomóc?”). Tu też ustawia się numer przekierowania do człowieka (`users.handoff_number`).
+- **Kontekst** (`/api/assistant-context`, zakładka na `/assistants`): kartka z wiedzą wspólną dla wszystkich asystentów konta - sekcje z tekstem, sekcje z polami nazwa-wartość oraz sekcja z obiektami i pokojami z bazy. Dokument (JSON w `users.assistant_context`, schemat `ContextDocument`) trafia do promptu w `app/voice/prompt.py`; puste pola i sekcje są pomijane. Edycja obiektów i pokoi na kartce zapisuje się zwykłymi endpointami `/api/locations` i `/api/resources`.
+- **Wynik rozmowy** (`calls.outcome`): `booked` (przyjęta rezerwacja), `handoff` (asystent użył `request_human`), `info` (pytania bez rezerwacji), `failed` + `failure_reason`. Ustala go worker głosowy po rozmowie (`booking.decide_outcome`); rozmowy odrzucone (asystent wyłączony, limit minut) są zapisywane od razu jako nieudane.
+- **Statystyki** (`GET /api/calls/stats?days=&tz_offset=`): wyniki, godziny szczytu, najczęstsze tematy pytań i powody niepowodzeń. Tematy rozpoznawane są słowami kluczowymi w wypowiedziach rozmówcy (`app/call_stats.py`, lista `TOPICS`).
+
+### Asystent głosowy
+
+Rozmowy telefoniczne prowadzi osobny proces (worker) oparty o [LiveKit Agents](https://docs.livekit.io/agents/):
+
+```
+Gość ──tel.──> operator SIP ──> LiveKit ──> worker (app/voice/agent.py)
+                                              ├─ mowa → tekst:  Soniox
+                                              ├─ LLM:           Google Gemini Flash-Lite
+                                              ├─ tekst → mowa:  Fish Audio
+                                              └─ narzędzia:     dostępność i rezerwacje (app/voice/booking.py):
+                                                                noclegi - check_availability / create_reservation,
+                                                                pozostałe typy - find_free_times / create_booking
+```
+
+```
+cd backend
+uv run python -m app.voice.agent dev
+```
+
+Worker wymaga kluczy `LIVEKIT_*`, `GOOGLE_API_KEY`, `FISH_AUDIO_API_KEY` i `SONIOX_API_KEY` w `backend/.env` (opis w `.env.example`) - bez nich kończy się komunikatem z listą braków. Samo API i panel działają bez tych kluczy.
+
+Asystenta rozpoznajemy po numerze, na który zadzwonił gość (`assistants.phone_number`). Po zmianie numeru w panelu backend aktualizuje w LiveKit trunk przychodzący `trainme-inbound` i regułę, która kieruje każde połączenie do workera. Numer trzeba wcześniej kupić u operatora SIP (np. Twilio) i skierować jego trunk na adres SIP projektu LiveKit.
+
+Asystent jest jeden na konto i odbiera wiele rozmów naraz. Liczba asystentów wybrana w konfiguratorze wyznacza tylko pulę minut (1 asystent = 500 min). Głos to zawsze „Wojciech” - identyfikator modelu z `DEMO_VOICE_ID` w `backend/.env` (puste = `FISH_AUDIO_DEFAULT_VOICE_ID` albo głos domyślny), ten sam w systemie i w wersji pokazowej.
+
+- `GET /api/assistant`, `PATCH /api/assistant` - asystent konta (włączony/wyłączony, numer, powitanie, cechy)
+- `POST /api/assistant/test-call`, `/api/assistant/test/*` - rozmowa próbna i test bez telefonu
+- `GET /api/integrations` - które integracje mają ustawione klucze
+- `GET /api/calls` - historia rozmów z transkryptami
+- `GET /api/calls/live` - trwające rozmowy z bieżącą transkrypcją (worker zapisuje ją po każdej wypowiedzi); strona `/assistants` odpytuje go co 4 s
+
 ## Frontend
 
 ```

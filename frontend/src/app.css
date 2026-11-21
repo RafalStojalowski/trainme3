@@ -1,12 +1,122 @@
 :root {
+    color-scheme: light;
+
     --pink: #FF52A2;
     --bg-color: #FAFAFA;
-    --text-dark: #111;
     --border-gray: #d1d5db;
+
+    /* Powierzchnie: od kart (surface) po coraz mocniejsze wypełnienia. */
+    --surface: #fff;
+    --surface-2: #fafafa;
+    --surface-3: #f2f2f2;
+    --surface-4: #eee;
+    --segment-active: #fff;
+
+    /* Tekst: od najmocniejszego (text-dark) do najsłabszego (text-100). */
+    --text-dark: #111;
+    --text-800: #333;
+    --text-700: #444;
+    --text-600: #555;
+    --text-500: #666;
+    --text-450: #777;
+    --text-400: #888;
+    --text-300: #999;
+    --text-250: #aaa;
+    --text-200: #bbb;
+    --text-100: #ddd;
+
+    --border: #eaeaea;
+    --border-strong: #e0e0e0;
+    --border-soft: #f0f0f0;
+
+    /* Mocne przyciski i plakietki (czarne w jasnym motywie, jasne w ciemnym). */
+    --strong-bg: black;
+    --strong-bg-hover: #333;
+    --strong-bg-disabled: #999;
+    --on-strong: white;
+    --disabled-bg: #ccc;
+    --dot-muted: #9ca3af;
+    --scrim: rgba(20, 20, 20, 0.35);
+
+    --pink-soft: #fff0f5;
+    --pink-soft-2: #ffd9ea;
+    --pink-soft-3: #ffc2dd;
+    --pink-border: #ffd3e6;
+    --pink-text: #c0175a;
+
+    --green-soft: #effaf1;
+    --green-border: #cdeed5;
+    --green-text: #1f7a35;
+    --green-strong: #1e9e46;
+
+    --amber-soft: #fff8e6;
+    --amber-border: #f5dfa3;
+    --amber-text: #7a5b00;
+    --amber-strong: #b45309;
+
+    --danger: #dc2626;
+}
+
+:root[data-theme="dark"] {
+    color-scheme: dark;
+
+    --bg-color: #121214;
+    --border-gray: #3d3d46;
+
+    --surface: #1b1b1f;
+    --surface-2: #202025;
+    --surface-3: #27272d;
+    --surface-4: #32323a;
+    --segment-active: #3d3d46;
+
+    --text-dark: #f3f3f5;
+    --text-800: #dedee3;
+    --text-700: #cfcfd6;
+    --text-600: #b9b9c2;
+    --text-500: #a6a6b0;
+    --text-450: #9a9aa4;
+    --text-400: #8e8e98;
+    --text-300: #80808a;
+    --text-250: #6f6f79;
+    --text-200: #63636c;
+    --text-100: #45454d;
+
+    --border: #2c2c33;
+    --border-strong: #3a3a43;
+    --border-soft: #25252b;
+
+    --strong-bg: #f3f3f5;
+    --strong-bg-hover: #d9d9de;
+    --strong-bg-disabled: #55555e;
+    --on-strong: #121214;
+    --disabled-bg: #3d3d46;
+    --dot-muted: #6b6b76;
+    --scrim: rgba(0, 0, 0, 0.6);
+
+    --pink-soft: #2e1a24;
+    --pink-soft-2: #42202f;
+    --pink-soft-3: #57283f;
+    --pink-border: #5a2a40;
+    --pink-text: #ff8cc0;
+
+    --green-soft: #14291b;
+    --green-border: #24502f;
+    --green-text: #6fdc8c;
+    --green-strong: #4ad271;
+
+    --amber-soft: #2c2410;
+    --amber-border: #5c4a17;
+    --amber-text: #f0c95a;
+    --amber-strong: #f59e42;
+
+    --danger: #f87171;
 }
 
 html {
     scroll-behavior: smooth;
+    /* Telefon w poziomie nie powiększa samowolnie tekstu. */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
 }
 
 * {
@@ -22,6 +132,39 @@ body {
     line-height: 1.6;
 }
 
+input,
+select,
+textarea {
+    background-color: var(--surface);
+    color: var(--text-dark);
+}
+
+::placeholder {
+    color: var(--text-300);
+}
+
 .highlight {
     color: var(--pink);
+}
+
+@media (max-width: 768px) {
+    /* iOS przybliża stronę po dotknięciu pola z czcionką poniżej 16px - na telefonie wyrównujemy
+       wszystkie pola do 16px. !important, bo style komponentów mają wyższą specyficzność. */
+    input,
+    select,
+    textarea {
+        font-size: 16px !important;
+    }
+
+    button,
+    a,
+    label,
+    summary {
+        -webkit-tap-highlight-color: transparent;
+    }
+}
+
+/* Kafelki mapy są jasne - w ciemnym motywie lekko je przygaszamy, żeby nie raziły. */
+:root[data-theme="dark"] .leaflet-tile-pane {
+    filter: brightness(0.8) contrast(1.05);
 }

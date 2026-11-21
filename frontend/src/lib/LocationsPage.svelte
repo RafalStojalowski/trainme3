@@ -1,14 +1,49 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import LocationDetailsCard from "./LocationDetailsCard.svelte";
+  import { DEFAULT_VENUE, bookingWhen, capitalize } from "./venue.js";
+  import { onMount, onDestroy, tick } from "svelte";
   import { fade, fly, slide } from "svelte/transition";
   import { cubicInOut } from "svelte/easing";
   import L from "leaflet";
   import "leaflet/dist/leaflet.css";
   import { API_BASE } from "./api.js";
+  import { capitalizeName } from "./format.js";
+  import AddressAutocomplete from "./AddressAutocomplete.svelte";
 
   const LAYOUT_TRANSITION_MS = 500;
 
-  let { onBack } = $props();
+  let { onBack, cleaningEnabled = true, onOpenBusinessInfo, venue = DEFAULT_VENUE } = $props();
+
+  // Słownictwo i pola zasobów zależne od typu lokali konta.
+  const NAME_PLACEHOLDERS = {
+    accommodation: "np. Pokój Deluxe",
+    restaurant: "np. Stolik 4 przy oknie",
+    service_point: "np. Stanowisko 1 – Anna",
+    clinic: "np. dr Anna Nowak",
+  };
+  const ADD_LABELS = {
+    accommodation: "Dodaj pokój",
+    restaurant: "Dodaj stolik",
+    service_point: "Dodaj stanowisko",
+    clinic: "Dodaj specjalistę",
+  };
+  let isAccommodation = $derived(venue.type === "accommodation");
+  // Noclegi bez pokoi (konfigurator): lokal ma jeden zasób „Cały lokal” - edytujemy tylko jego pojemność i cenę.
+  let wholeMode = $derived(venue.use_rooms === false);
+  let capacityLabel = $derived(
+    wholeMode ? "Maks. liczba gości" : venue.type === "restaurant" ? "Liczba miejsc" : "Ilość osób",
+  );
+  let descriptionLabel = $derived(isAccommodation ? "Udogodnienia" : venue.type === "clinic" ? "Specjalizacja / opis" : "Opis");
+  let descriptionPlaceholder = $derived(
+    isAccommodation ? "np. Wi-Fi, TV, balkon" : venue.type === "restaurant" ? "np. przy oknie, ogródek" : "",
+  );
+
+  function resourceSummary(room) {
+    const parts = [];
+    if (venue.uses_party_size) parts.push(`${room.capacity} os.`);
+    if (venue.resource_has_price) parts.push(`${formatPrice(room.price)} zł / noc`);
+    return parts.join(" · ");
+  }
 
   const POLAND_CENTER = [52.05, 19.48];
   const POLAND_ZOOM = 6;
@@ -30,6 +65,10 @@
   let newRoomName = $state("");
   let newRoomCapacity = $state(2);
   let newRoomPrice = $state(200);
+
+  function formatPrice(value) {
+    return Number(value).toLocaleString("pl-PL", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  }
   let newRoomAmenities = $state("");
   let addingRoom = $state(false);
   let addRoomError = $state("");
@@ -75,7 +114,7 @@
   );
 
   let currentReservations = $derived(
-    detailLocation?.rooms.filter((room) => room.current_reservation) ?? [],
+    detailLocation?.resources.filter((room) => room.current_booking) ?? [],
   );
 
   const pinIcon = L.divIcon({
@@ -86,12 +125,28 @@
     popupAnchor: [0, -30],
   });
 
+  let selectedLocationId = $state(null);
+
+  // Kafelek zaznaczony na liście (kliknięciem albo przez znacznik na mapie) jest podświetlony i przewinięty do widoku.
+  async function selectLocation(location, { scroll = false } = {}) {
+    selectedLocationId = location.id;
+    if (!scroll) return;
+
+    // Filtr wyszukiwania mógł ukryć ten kafelek - wtedy go czyścimy, żeby zaznaczenie było widoczne.
+    if (!filteredLocations.some((item) => item.id === location.id)) searchQuery = "";
+    await tick();
+    document
+      .getElementById(`location-item-${location.id}`)
+      ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
   function renderMarkers() {
     markers.forEach((marker) => marker.remove());
     markers = locations.map((location) =>
       L.marker([location.latitude, location.longitude], { icon: pinIcon })
         .addTo(map)
-        .bindPopup(`<strong>${location.name}</strong><br>${location.address}`),
+        .bindPopup(`<strong>${location.name}</strong><br>${location.address}`)
+        .on("click", () => selectLocation(location, { scroll: true })),
     );
   }
 
@@ -109,6 +164,7 @@
   }
 
   function focusLocation(location) {
+    selectLocation(location);
     map?.flyTo([location.latitude, location.longitude], 14, { duration: 0.8 });
   }
 
@@ -122,6 +178,19 @@
       newLocationLat = lat;
       newLocationLng = lng;
     }
+  }
+
+  // Wybór podpowiedzi adresu: współrzędne trafiają do formularza, a mapa przybliża się do tego miejsca.
+  // Pinezkę można potem jeszcze ręcznie przesunąć.
+  function applyGeocodedAddress(result) {
+    if (editingLocationId !== null) {
+      editLocationLat = result.lat;
+      editLocationLng = result.lng;
+    } else {
+      newLocationLat = result.lat;
+      newLocationLng = result.lng;
+    }
+    map?.flyTo([result.lat, result.lng], 16, { duration: 0.8 });
   }
 
   function syncPickerMarker(lat, lng) {
@@ -208,9 +277,10 @@
     editingRoomId = room.id;
     editRoomName = room.name;
     editRoomCapacity = room.capacity;
-    editRoomPrice = room.price_per_night;
-    editRoomAmenities = room.amenities;
+    editRoomPrice = room.price;
+    editRoomAmenities = room.description;
     editRoomError = "";
+    cleaningStateError = "";
   }
 
   async function saveEditRoom() {
@@ -223,22 +293,22 @@
     savingRoom = true;
     editRoomError = "";
     try {
-      const res = await fetch(`${API_BASE}/api/rooms/${editingRoomId}`, {
+      const res = await fetch(`${API_BASE}/api/resources/${editingRoomId}`, {
         method: "PUT",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: editRoomName.trim(),
-          capacity: Number(editRoomCapacity),
-          price_per_night: Number(editRoomPrice),
-          amenities: editRoomAmenities.trim(),
+          capacity: venue.uses_party_size ? Number(editRoomCapacity) : 1,
+          price: venue.resource_has_price ? Number(editRoomPrice) : 0,
+          description: editRoomAmenities.trim(),
         }),
       });
       if (res.ok) {
         const updatedRoom = await res.json();
         detailLocation = {
           ...detailLocation,
-          rooms: detailLocation.rooms.map((room) => (room.id === updatedRoom.id ? updatedRoom : room)),
+          resources: detailLocation.resources.map((room) => (room.id === updatedRoom.id ? updatedRoom : room)),
         };
         cancelEditRoom();
       } else {
@@ -342,27 +412,27 @@
   async function submitNewRoom() {
     if (!detailLocation) return;
     if (!newRoomName.trim()) {
-      addRoomError = "Podaj nazwę pokoju.";
+      addRoomError = "Podaj nazwę.";
       return;
     }
 
     addingRoom = true;
     addRoomError = "";
     try {
-      const res = await fetch(`${API_BASE}/api/locations/${detailLocation.id}/rooms`, {
+      const res = await fetch(`${API_BASE}/api/locations/${detailLocation.id}/resources`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: newRoomName.trim(),
-          capacity: Number(newRoomCapacity),
-          price_per_night: Number(newRoomPrice),
-          amenities: newRoomAmenities.trim(),
+          capacity: venue.uses_party_size ? Number(newRoomCapacity) : 1,
+          price: venue.resource_has_price ? Number(newRoomPrice) : 0,
+          description: newRoomAmenities.trim(),
         }),
       });
       if (res.ok) {
         const room = await res.json();
-        detailLocation = { ...detailLocation, rooms: [...detailLocation.rooms, room] };
+        detailLocation = { ...detailLocation, resources: [...detailLocation.resources, room] };
         resetAddRoomForm();
       } else {
         addRoomError = "Nie udało się dodać pokoju. Spróbuj ponownie.";
@@ -433,13 +503,70 @@
     if (!detailLocation) return;
     deletingRoom = true;
     try {
-      const res = await fetch(`${API_BASE}/api/rooms/${roomId}`, { method: "DELETE", credentials: "include" });
+      const res = await fetch(`${API_BASE}/api/resources/${roomId}`, { method: "DELETE", credentials: "include" });
       if (res.ok) {
-        detailLocation = { ...detailLocation, rooms: detailLocation.rooms.filter((room) => room.id !== roomId) };
+        detailLocation = { ...detailLocation, resources: detailLocation.resources.filter((room) => room.id !== roomId) };
       }
     } finally {
       deletingRoom = false;
       confirmDeleteRoomId = null;
+    }
+  }
+
+  let editingRoom = $derived(detailLocation?.resources.find((room) => room.id === editingRoomId) ?? null);
+  let cleaningStateSaving = $state(false);
+  let cleaningStateError = $state("");
+
+  // Zmiana stanu sprzątania działa od razu (to osobna akcja, nie część formularza z danymi pokoju).
+  async function setCleaningState(needsCleaning) {
+    if (!editingRoom || editingRoom.needs_cleaning === needsCleaning) return;
+    cleaningStateSaving = true;
+    cleaningStateError = "";
+    try {
+      const res = await fetch(`${API_BASE}/api/resources/${editingRoom.id}/cleaning`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ needs_cleaning: needsCleaning }),
+      });
+      if (!res.ok) {
+        cleaningStateError = "Nie udało się zmienić stanu sprzątania.";
+        return;
+      }
+      const updated = await res.json();
+      detailLocation = {
+        ...detailLocation,
+        resources: detailLocation.resources.map((room) => (room.id === updated.id ? updated : room)),
+      };
+    } catch {
+      cleaningStateError = "Nie udało się połączyć z serwerem.";
+    } finally {
+      cleaningStateSaving = false;
+    }
+  }
+
+  let togglingRoomId = $state(null);
+
+  // Nieaktywny pokój zostaje na liście, ale asystenci i serwis sprzątający go nie widzą.
+  async function toggleRoomActive(room) {
+    if (!detailLocation) return;
+    togglingRoomId = room.id;
+    try {
+      const res = await fetch(`${API_BASE}/api/resources/${room.id}/active`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_active: !room.is_active }),
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        detailLocation = {
+          ...detailLocation,
+          resources: detailLocation.resources.map((item) => (item.id === updated.id ? updated : item)),
+        };
+      }
+    } finally {
+      togglingRoomId = null;
     }
   }
 
@@ -511,7 +638,12 @@
             </div>
             <div class="form-row">
               <label for="new-location-address">Adres</label>
-              <input id="new-location-address" type="text" placeholder="np. ul. Kwiatowa 5, Warszawa" bind:value={newLocationAddress} />
+              <AddressAutocomplete
+                id="new-location-address"
+                placeholder="Zacznij pisać, np. Kwiatowa 5 Warszawa"
+                bind:value={newLocationAddress}
+                onSelect={applyGeocodedAddress}
+              />
             </div>
             <div class="form-row">
               <label for="new-location-description">Opis</label>
@@ -552,7 +684,11 @@
             </div>
             <div class="form-row">
               <label for="edit-location-address">Adres</label>
-              <input id="edit-location-address" type="text" bind:value={editLocationAddress} />
+              <AddressAutocomplete
+                id="edit-location-address"
+                bind:value={editLocationAddress}
+                onSelect={applyGeocodedAddress}
+              />
             </div>
             <div class="form-row">
               <label for="edit-location-description">Opis</label>
@@ -595,7 +731,11 @@
           {#if !loading}
             <div class="location-list">
               {#each filteredLocations as location (location.id)}
-                <div class="location-item">
+                <div
+                  class="location-item"
+                  id={`location-item-${location.id}`}
+                  class:selected={selectedLocationId === location.id}
+                >
                   <button class="location-item-main" onclick={() => focusLocation(location)}>
                     <span class="item-blob" aria-hidden="true"></span>
                     <div class="item-icon"><i class="fa-solid fa-building"></i></div>
@@ -629,33 +769,86 @@
           {/if}
         </div>
 
+        <LocationDetailsCard
+          locationId={detailLocation.id}
+          {onOpenBusinessInfo}
+          {venue}
+          resources={detailLocation.resources}
+        />
+
         <div class="detail-card rooms-card">
-          <h3>Pokoje</h3>
+          <h3>{wholeMode ? "Pojemność i cena" : capitalize(venue.resource_plural)}</h3>
+          {#if wholeMode}
+            <p class="whole-hint">Rezerwuje się cały lokal - pokoje wyłączysz lub włączysz w konfiguratorze systemu.</p>
+          {/if}
           {#if editingRoomId !== null}
             <div class="edit-room-form" transition:slide={{ duration: 250, easing: cubicInOut }}>
-              <div class="form-row">
-                <label for="edit-room-name">Nazwa</label>
-                <input id="edit-room-name" type="text" placeholder="np. Pokój Deluxe" bind:value={editRoomName} />
-              </div>
-              <div class="form-row form-row-split">
-                <div>
-                  <label for="edit-room-capacity">Ilość osób</label>
-                  <input id="edit-room-capacity" type="number" min="1" max="20" bind:value={editRoomCapacity} />
+              {#if !wholeMode}
+                <div class="form-row">
+                  <label for="edit-room-name">Nazwa</label>
+                  <input id="edit-room-name" type="text" placeholder={NAME_PLACEHOLDERS[venue.type]} bind:value={editRoomName} />
                 </div>
-                <div>
-                  <label for="edit-room-price">Cena za noc</label>
-                  <input id="edit-room-price" type="number" min="0" step="10" bind:value={editRoomPrice} />
+              {/if}
+              {#if venue.uses_party_size || venue.resource_has_price}
+                <div class="form-row form-row-split">
+                  {#if venue.uses_party_size}
+                    <div>
+                      <label for="edit-room-capacity">{capacityLabel}</label>
+                      <input id="edit-room-capacity" type="number" min="1" max="20" bind:value={editRoomCapacity} />
+                    </div>
+                  {/if}
+                  {#if venue.resource_has_price}
+                    <div>
+                      <label for="edit-room-price">Cena za noc</label>
+                      <input id="edit-room-price" type="number" min="0" step="0.01" bind:value={editRoomPrice} />
+                    </div>
+                  {/if}
                 </div>
-              </div>
-              <div class="form-row">
-                <label for="edit-room-amenities">Udogodnienia</label>
-                <input
-                  id="edit-room-amenities"
-                  type="text"
-                  placeholder="np. Wi-Fi, TV, balkon"
-                  bind:value={editRoomAmenities}
-                />
-              </div>
+              {/if}
+              {#if !wholeMode}
+                <div class="form-row">
+                  <label for="edit-room-amenities">{descriptionLabel}</label>
+                  <input
+                    id="edit-room-amenities"
+                    type="text"
+                    placeholder={descriptionPlaceholder}
+                    bind:value={editRoomAmenities}
+                  />
+                </div>
+              {/if}
+              {#if editingRoom && cleaningEnabled}
+                <div class="form-row">
+                  <span class="cleaning-state-label">Stan sprzątania</span>
+                  <div class="cleaning-state-toggle" role="group" aria-label="Stan sprzątania">
+                    <button
+                      type="button"
+                      class="cleaning-state-option"
+                      class:active={!editingRoom.needs_cleaning}
+                      disabled={cleaningStateSaving}
+                      onclick={() => setCleaningState(false)}
+                    >
+                      <i class="fa-solid fa-circle-check"></i> Posprzątany
+                    </button>
+                    <button
+                      type="button"
+                      class="cleaning-state-option cleaning-state-dirty"
+                      class:active={editingRoom.needs_cleaning}
+                      disabled={cleaningStateSaving}
+                      onclick={() => setCleaningState(true)}
+                    >
+                      <i class="fa-solid fa-broom"></i> Do posprzątania
+                    </button>
+                  </div>
+                  <p class="cleaning-state-hint">
+                    {editingRoom.needs_cleaning
+                      ? "Pokój nie przyjmie pobytu zaczynającego się dziś, dopóki nie zostanie posprzątany. Serwis sprzątający widzi go na swojej liście."
+                      : "Pokój jest gotowy na przyjęcie gości."}
+                  </p>
+                  {#if cleaningStateError}
+                    <p class="add-room-error">{cleaningStateError}</p>
+                  {/if}
+                </div>
+              {/if}
               {#if editRoomError}
                 <p class="add-room-error">{editRoomError}</p>
               {/if}
@@ -670,12 +863,12 @@
             </div>
           {:else}
           <div class="room-list">
-            {#each detailLocation.rooms as room (room.id)}
-              <div class="room-item">
+            {#each detailLocation.resources as room (room.id)}
+              <div class="room-item" class:inactive={!room.is_active}>
                 {#if confirmDeleteRoomId === room.id}
                   <div class="room-delete-overlay" transition:fade={{ duration: 180, easing: cubicInOut }}>
                     <span class="room-delete-blob" aria-hidden="true"></span>
-                    <p>Usunąć ten pokój?</p>
+                    <p>Usunąć: {room.name}?</p>
                     <div class="room-delete-overlay-actions">
                       <button class="room-delete-cancel" onclick={cancelDeleteRoom} disabled={deletingRoom}>
                         Anuluj
@@ -691,63 +884,96 @@
                   </div>
                 {/if}
                 <div class="room-item-main">
-                  <span class="room-status-dot" class:occupied={!!room.current_reservation}></span>
+                  <span class="room-status-dot" class:occupied={!!room.current_booking} class:inactive={!room.is_active}></span>
                   <div>
                     <h4>{room.name}</h4>
-                    <p>{room.capacity} os. &middot; {room.price_per_night.toFixed(0)} zł / noc</p>
-                    {#if room.amenities}
-                      <p class="room-amenities">{room.amenities}</p>
+                    {#if resourceSummary(room)}<p>{resourceSummary(room)}</p>{/if}
+                    {#if room.description}
+                      <p class="room-amenities">{room.description}</p>
                     {/if}
                   </div>
                 </div>
                 <div class="room-item-actions">
-                  <span class="room-status-label" class:occupied={!!room.current_reservation}>
-                    {room.current_reservation ? "Zajęty" : "Wolny"}
-                  </span>
-                  <button class="room-edit-btn" onclick={() => startEditRoom(room)} aria-label="Edytuj pokój">
+                  {#if room.is_active}
+                    <span class="room-status-label" class:occupied={!!room.current_booking}>
+                      {room.current_booking ? "Zajęty" : "Wolny"}
+                    </span>
+                  {:else}
+                    <span class="room-status-label room-status-inactive">Nieaktywny</span>
+                  {/if}
+                  {#if cleaningEnabled && room.is_active && room.needs_cleaning}
+                    <span
+                      class="room-cleaning-badge"
+                      title="Gość się wymeldował - do posprzątania pokój nie przyjmie pobytu zaczynającego się dziś"
+                    >
+                      <i class="fa-solid fa-broom"></i> Do sprzątania
+                    </span>
+                  {/if}
+                  <button
+                    class="room-edit-btn"
+                    class:room-power-off={!room.is_active}
+                    onclick={() => toggleRoomActive(room)}
+                    disabled={togglingRoomId === room.id}
+                    title={room.is_active
+                      ? "Dezaktywuj (ukryj przed asystentami)"
+                      : "Aktywuj"}
+                    aria-label={room.is_active ? `Dezaktywuj: ${room.name}` : `Aktywuj: ${room.name}`}
+                  >
+                    <i class="fa-solid fa-power-off"></i>
+                  </button>
+                  <button class="room-edit-btn" onclick={() => startEditRoom(room)} aria-label={`Edytuj: ${room.name}`}>
                     <i class="fa-solid fa-pen"></i>
                   </button>
-                  <button class="room-delete-btn" onclick={() => requestDeleteRoom(room.id)} aria-label="Usuń pokój">
-                    <i class="fa-solid fa-trash"></i>
-                  </button>
+                  {#if !wholeMode}
+                    <button class="room-delete-btn" onclick={() => requestDeleteRoom(room.id)} aria-label={`Usuń: ${room.name}`}>
+                      <i class="fa-solid fa-trash"></i>
+                    </button>
+                  {/if}
                 </div>
               </div>
             {/each}
-            {#if detailLocation.rooms.length === 0}
-              <p class="detail-placeholder">Brak pokoi.</p>
+            {#if detailLocation.resources.length === 0}
+              <p class="detail-placeholder">Brak: {venue.resource_plural}.</p>
             {/if}
           </div>
           {/if}
         </div>
 
+        {#if !wholeMode}
         <div class="detail-card add-room-card">
           <button class="add-room-toggle" onclick={toggleAddRoomForm}>
             <i class="fa-solid {showAddRoomForm ? 'fa-minus' : 'fa-plus'}"></i>
-            {showAddRoomForm ? "Anuluj" : "Dodaj pokój"}
+            {showAddRoomForm ? "Anuluj" : ADD_LABELS[venue.type]}
           </button>
 
           {#if showAddRoomForm}
             <div class="add-room-form" transition:slide={{ duration: 250, easing: cubicInOut }}>
               <div class="form-row">
                 <label for="new-room-name">Nazwa</label>
-                <input id="new-room-name" type="text" placeholder="np. Pokój Deluxe" bind:value={newRoomName} />
+                <input id="new-room-name" type="text" placeholder={NAME_PLACEHOLDERS[venue.type]} bind:value={newRoomName} />
               </div>
-              <div class="form-row form-row-split">
-                <div>
-                  <label for="new-room-capacity">Ilość osób</label>
-                  <input id="new-room-capacity" type="number" min="1" max="20" bind:value={newRoomCapacity} />
+              {#if venue.uses_party_size || venue.resource_has_price}
+                <div class="form-row form-row-split">
+                  {#if venue.uses_party_size}
+                    <div>
+                      <label for="new-room-capacity">{capacityLabel}</label>
+                      <input id="new-room-capacity" type="number" min="1" max="20" bind:value={newRoomCapacity} />
+                    </div>
+                  {/if}
+                  {#if venue.resource_has_price}
+                    <div>
+                      <label for="new-room-price">Cena za noc</label>
+                      <input id="new-room-price" type="number" min="0" step="0.01" bind:value={newRoomPrice} />
+                    </div>
+                  {/if}
                 </div>
-                <div>
-                  <label for="new-room-price">Cena za noc</label>
-                  <input id="new-room-price" type="number" min="0" step="10" bind:value={newRoomPrice} />
-                </div>
-              </div>
+              {/if}
               <div class="form-row">
-                <label for="new-room-amenities">Udogodnienia</label>
+                <label for="new-room-amenities">{descriptionLabel}</label>
                 <input
                   id="new-room-amenities"
                   type="text"
-                  placeholder="np. Wi-Fi, TV, balkon"
+                  placeholder={descriptionPlaceholder}
                   bind:value={newRoomAmenities}
                 />
               </div>
@@ -755,15 +981,16 @@
                 <p class="add-room-error">{addRoomError}</p>
               {/if}
               <button class="add-room-submit" onclick={submitNewRoom} disabled={addingRoom}>
-                {addingRoom ? "Dodawanie..." : "Dodaj pokój"}
+                {addingRoom ? "Dodawanie..." : ADD_LABELS[venue.type]}
               </button>
             </div>
           {/if}
         </div>
+        {/if}
       </div>
 
       <div class="reservation-panel" transition:fade={{ duration: 250, delay: 150, easing: cubicInOut }}>
-        <h3>Aktualna rezerwacja</h3>
+        <h3>{venue.unit === "night" ? "Aktualna rezerwacja" : "Pierwsza rezerwacja na dziś"}</h3>
         {#if currentReservations.length > 0}
           <div class="reservation-list">
             {#each currentReservations as room (room.id)}
@@ -771,12 +998,12 @@
                 <div class="reservation-item-main">
                   <i class="fa-solid fa-user"></i>
                   <div>
-                    <h4>{room.current_reservation.guest_name}</h4>
-                    <p>Pokój: {room.name}</p>
+                    <h4>{capitalizeName(room.current_booking.guest_name)}</h4>
+                    {#if !wholeMode}<p>{capitalize(venue.resource_singular)}: {room.name}</p>{/if}
                   </div>
                 </div>
                 <span class="reservation-dates">
-                  {formatDate(room.current_reservation.check_in)} – {formatDate(room.current_reservation.check_out)}
+                  {bookingWhen(room.current_booking, venue)}
                 </span>
               </div>
             {/each}
@@ -790,6 +1017,12 @@
 </div>
 
 <style>
+  .whole-hint {
+    margin: -4px 0 12px;
+    font-size: 13px;
+    color: var(--text-500);
+  }
+
   .locations-page {
     width: 100%;
   }
@@ -800,7 +1033,7 @@
     gap: 8px;
     background: none;
     border: none;
-    color: #666;
+    color: var(--text-500);
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
@@ -823,7 +1056,7 @@
   }
 
   .page-header-text p {
-    color: #666;
+    color: var(--text-500);
     font-size: 16px;
   }
 
@@ -832,7 +1065,7 @@
     align-items: center;
     gap: 8px;
     background: none;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 8px 14px;
     color: var(--pink);
@@ -866,7 +1099,7 @@
     align-items: center;
     gap: 8px;
     background: none;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 9px 16px;
     color: var(--pink);
@@ -891,7 +1124,7 @@
     display: flex;
     flex-direction: column;
     height: 600px;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 20px 22px;
     overflow-y: auto;
@@ -907,7 +1140,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    color: #666;
+    color: var(--text-500);
     font-size: 13px;
   }
 
@@ -921,7 +1154,7 @@
     gap: 12px;
     margin-top: 14px;
     padding-top: 14px;
-    border-top: 1px solid #eaeaea;
+    border-top: 1px solid var(--border);
   }
 
   .map-card {
@@ -931,7 +1164,7 @@
     left: 0;
     width: calc(50% - 12px);
     height: 600px;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 12px;
     overflow: hidden;
     transition: top 0.5s cubic-bezier(0.4, 0, 0.2, 1), left 0.5s cubic-bezier(0.4, 0, 0.2, 1),
@@ -963,7 +1196,7 @@
     display: flex;
     flex-direction: column;
     height: 600px;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 20px;
   }
@@ -972,7 +1205,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    background: #f5f5f5;
+    background: var(--surface-3);
     border-radius: 8px;
     padding: 10px 14px;
     margin-bottom: 16px;
@@ -980,7 +1213,7 @@
   }
 
   .search-bar i {
-    color: #999;
+    color: var(--text-300);
     font-size: 14px;
   }
 
@@ -1011,8 +1244,8 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    background: white;
-    border: 1px solid #eaeaea;
+    background: var(--surface);
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 12px 10px 12px 14px;
     overflow: hidden;
@@ -1023,6 +1256,12 @@
     transform: translateX(4px);
     box-shadow: 0 6px 14px rgba(0, 0, 0, 0.06);
     border-color: var(--pink);
+  }
+
+  .location-item.selected {
+    border-color: var(--pink);
+    background: var(--pink-soft);
+    box-shadow: 0 6px 14px rgba(255, 82, 162, 0.14);
   }
 
   .location-item-main {
@@ -1050,7 +1289,7 @@
     align-items: center;
     gap: 6px;
     background: none;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 7px 12px;
     font-size: 12.5px;
@@ -1115,14 +1354,14 @@
 
   .item-text p {
     font-size: 12.5px;
-    color: #666;
+    color: var(--text-500);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .detail-placeholder {
-    color: #999;
+    color: var(--text-300);
     font-size: 15px;
   }
 
@@ -1140,7 +1379,7 @@
 
   .detail-card {
     flex-shrink: 0;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 20px 22px;
   }
@@ -1161,7 +1400,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    color: #666;
+    color: var(--text-500);
     font-size: 13.5px;
     margin-bottom: 10px;
   }
@@ -1171,7 +1410,7 @@
   }
 
   .detail-description {
-    color: #444;
+    color: var(--text-700);
     font-size: 14px;
     line-height: 1.5;
   }
@@ -1185,7 +1424,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 20px 22px;
     overflow: hidden;
@@ -1215,7 +1454,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 10px 14px;
     overflow: hidden;
@@ -1249,7 +1488,7 @@
 
   .reservation-item-main p {
     font-size: 12.5px;
-    color: #666;
+    color: var(--text-500);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1258,7 +1497,7 @@
   .reservation-dates {
     flex-shrink: 0;
     font-size: 12px;
-    color: #666;
+    color: var(--text-500);
     white-space: nowrap;
   }
 
@@ -1288,7 +1527,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 12px 14px;
     overflow: hidden;
@@ -1304,7 +1543,7 @@
     justify-content: flex-end;
     gap: 20px;
     padding: 0 18px;
-    background: rgba(255, 255, 255, 0.8);
+    background: color-mix(in srgb, var(--surface) 80%, transparent);
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
     border-radius: 10px;
@@ -1357,7 +1596,7 @@
 
   .room-delete-cancel {
     background: none;
-    color: #666;
+    color: var(--text-500);
   }
 
   .room-delete-cancel:hover {
@@ -1413,7 +1652,7 @@
 
   .room-item-main p {
     font-size: 12.5px;
-    color: #666;
+    color: var(--text-500);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1422,7 +1661,7 @@
   .room-amenities {
     margin-top: 2px;
     font-size: 11.5px;
-    color: #999;
+    color: var(--text-300);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1439,11 +1678,106 @@
     font-size: 12px;
     font-weight: 700;
     white-space: nowrap;
-    color: #1e9e46;
+    color: var(--green-strong);
   }
 
   .room-status-label.occupied {
     color: var(--pink);
+  }
+
+  .room-item.inactive {
+    background: var(--surface-2);
+  }
+
+  .room-item.inactive .room-item-main {
+    opacity: 0.55;
+  }
+
+  .room-status-dot.inactive {
+    background: var(--disabled-bg);
+  }
+
+  .cleaning-state-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-800);
+    margin-bottom: 6px;
+  }
+
+  .cleaning-state-toggle {
+    display: flex;
+    gap: 4px;
+    background: var(--surface-3);
+    border-radius: 10px;
+    padding: 4px;
+  }
+
+  .cleaning-state-option {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: none;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 8px;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    color: var(--text-500);
+    cursor: pointer;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  .cleaning-state-option.active {
+    background: var(--segment-active);
+    color: var(--green-strong);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  }
+
+  .cleaning-state-option.cleaning-state-dirty.active {
+    color: var(--pink-text);
+  }
+
+  .cleaning-state-option:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .cleaning-state-hint {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--text-400);
+  }
+
+  .room-cleaning-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--pink-soft);
+    color: var(--pink-text);
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .room-status-inactive {
+    color: var(--text-300);
+  }
+
+  .room-power-off {
+    color: var(--pink-text);
+    border-color: var(--pink-border);
+    background: var(--pink-soft);
+  }
+
+  .room-edit-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .room-edit-btn,
@@ -1454,9 +1788,9 @@
     width: 28px;
     height: 28px;
     background: none;
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 8px;
-    color: #999;
+    color: var(--text-300);
     font-size: 12px;
     cursor: pointer;
     transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
@@ -1470,8 +1804,8 @@
 
   .room-delete-btn:hover {
     background: rgba(220, 38, 38, 0.08);
-    border-color: #dc2626;
-    color: #dc2626;
+    border-color: var(--danger);
+    color: var(--danger);
   }
 
   .add-room-toggle {
@@ -1481,7 +1815,7 @@
     gap: 8px;
     width: 100%;
     background: none;
-    border: 1px dashed #d1d5db;
+    border: 1px dashed var(--border-gray);
     border-radius: 10px;
     padding: 10px 14px;
     color: var(--pink);
@@ -1502,7 +1836,7 @@
     gap: 12px;
     margin-top: 14px;
     padding-top: 14px;
-    border-top: 1px solid #eaeaea;
+    border-top: 1px solid var(--border);
   }
 
   .edit-room-form {
@@ -1518,7 +1852,7 @@
   }
 
   .edit-room-actions .room-delete-cancel {
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 10px 14px;
   }
@@ -1550,13 +1884,13 @@
   .edit-room-form label {
     font-size: 12px;
     font-weight: 600;
-    color: #666;
+    color: var(--text-500);
   }
 
   .add-room-form input,
   .add-location-form input,
   .edit-room-form input {
-    border: 1px solid #d1d5db;
+    border: 1px solid var(--border-gray);
     border-radius: 8px;
     padding: 9px 12px;
     font-size: 13.5px;
@@ -1573,7 +1907,7 @@
   }
 
   .add-room-error {
-    color: #dc2626;
+    color: var(--danger);
     font-size: 12.5px;
   }
 
@@ -1668,6 +2002,183 @@
 
     .reservation-panel {
       height: auto;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .back-link {
+      margin-bottom: 16px;
+    }
+
+    .page-header {
+      margin-bottom: 18px;
+    }
+
+    .page-header-text h1 {
+      font-size: 26px;
+      line-height: 1.25;
+    }
+
+    .page-header-text p {
+      font-size: 15px;
+    }
+
+    .add-location-toggle,
+    .back-to-overview {
+      width: 100%;
+      justify-content: center;
+      padding: 12px 16px;
+    }
+
+    .content-layout {
+      gap: 14px;
+    }
+
+    .map-card {
+      height: 300px;
+    }
+
+    .content-layout.detail-mode .map-card {
+      height: 220px;
+    }
+
+    /* Lista o naturalnej wysokości - przewija się cała strona, a nie małe okienko w środku. */
+    .list-panel {
+      height: auto;
+      padding: 14px;
+    }
+
+    .location-list {
+      overflow-y: visible;
+      padding-right: 0;
+    }
+
+    .location-item {
+      padding: 12px 10px 12px 12px;
+    }
+
+    .location-item:hover {
+      transform: none;
+    }
+
+    .location-item-main {
+      gap: 12px;
+    }
+
+    /* „Szczegóły” jako sama strzałka - zostaje miejsce na nazwę i adres. */
+    .details-btn {
+      gap: 0;
+      width: 36px;
+      height: 36px;
+      justify-content: center;
+      padding: 0;
+      font-size: 0;
+    }
+
+    .details-btn i {
+      font-size: 12px;
+    }
+
+    .room-edit-btn,
+    .room-delete-btn {
+      flex-shrink: 0;
+      width: 36px;
+      height: 36px;
+      font-size: 13px;
+    }
+
+    .add-location-panel,
+    .detail-card,
+    .reservation-panel {
+      padding: 16px 14px;
+    }
+
+    .detail-left {
+      gap: 14px;
+    }
+
+    .detail-card h2 {
+      font-size: 20px;
+      overflow-wrap: anywhere;
+    }
+
+    .detail-address {
+      align-items: flex-start;
+    }
+
+    .detail-address i {
+      margin-top: 4px;
+    }
+
+    .rooms-card {
+      overflow: visible;
+    }
+
+    .room-list {
+      overflow-y: visible;
+      padding-right: 0;
+    }
+
+    /* Pokój: dane w pierwszej linii, status i akcje w drugiej. */
+    .room-item {
+      height: auto;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+      padding: 12px;
+    }
+
+    .room-item-actions {
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .room-item-actions > button:first-of-type {
+      margin-left: auto;
+    }
+
+    .room-delete-overlay {
+      gap: 12px;
+      padding: 0 12px;
+    }
+
+    .reservation-list {
+      overflow-y: visible;
+      padding-right: 0;
+    }
+
+    .reservation-item {
+      height: auto;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      padding: 12px;
+    }
+
+    .add-room-form input,
+    .add-location-form input,
+    .edit-room-form input {
+      padding: 12px;
+    }
+
+    .add-room-submit,
+    .add-room-toggle {
+      padding: 13px 14px;
+    }
+
+    .edit-room-actions > * {
+      flex: 1;
+    }
+
+    .edit-room-actions .room-delete-cancel {
+      padding: 13px 14px;
+    }
+
+    .form-row-split > div {
+      min-width: 0;
+    }
+
+    .form-row-split input {
+      width: 100%;
     }
   }
 </style>

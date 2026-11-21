@@ -1,7 +1,25 @@
 import datetime
 
-from sqlalchemy import Column, Date, DateTime, Float, ForeignKey, Integer, String, Table
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    func,
+    or_,
+    select,
+    type_coerce,
+)
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import Mapped, aliased, mapped_column, relationship
 
 from app.database import Base
 
@@ -23,6 +41,23 @@ class User(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc)
     )
+    # "administrator" | "client" | "room_cleaner" - patrz app/roles.py
+    role: Mapped[str] = mapped_column(String(20), nullable=False, server_default="client")
+    # Tylko dla room_cleaner: konto (klient lub administrator), którego obiekty sprząta.
+    employer_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # Tylko dla room_cleaner: True = wszystkie budynki pracodawcy (także dodane później),
+    # False = tylko te z tabeli cleaner_locations.
+    cleans_all_locations: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
+    # Wspólny początek każdej rozmowy asystentów konta (informacja o AI i nagrywaniu).
+    # NULL = tekst domyślny (DEFAULT_CALL_INTRO w app/voice/prompt.py).
+    call_intro: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Numer, na który asystent przekierowuje rozmowę do człowieka (E.164). NULL = brak przekierowania.
+    handoff_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # JSON: dokument kontekstu asystentów konta (sekcje i pola, patrz ContextDocument w schemas.py).
+    # NULL = dokument domyślny (DEFAULT_CONTEXT w app/voice/context.py).
+    assistant_context: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     sessions: Mapped[list["Session"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
@@ -60,41 +95,168 @@ class Location(Base):
     # domyślnie środek Warszawy - realne współrzędne nadpisywane przy seedowaniu/edycji
     latitude: Mapped[float] = mapped_column(Float, nullable=False, server_default="52.2297")
     longitude: Mapped[float] = mapped_column(Float, nullable=False, server_default="21.0122")
+    # JSON: szczegóły lokalu (schemat LocationDetails w schemas.py). NULL = brak szczegółów.
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Typ lokalu (app/venue_types.py). Konto widzi tylko lokale swojego aktualnego typu - po zmianie typu
+    # w konfiguratorze pozostałe są ukryte, nie usunięte.
+    venue_type: Mapped[str] = mapped_column(String(20), nullable=False, server_default="accommodation")
 
-    rooms: Mapped[list["Room"]] = relationship(cascade="all, delete-orphan")
+    resources: Mapped[list["Resource"]] = relationship(cascade="all, delete-orphan", order_by="Resource.id")
+    offerings: Mapped[list["Offering"]] = relationship(cascade="all, delete-orphan", order_by="Offering.id")
 
 
-class Room(Base):
-    __tablename__ = "rooms"
+offering_resources = Table(
+    "offering_resources",
+    Base.metadata,
+    Column("offering_id", ForeignKey("offerings.id", ondelete="CASCADE"), primary_key=True),
+    Column("resource_id", ForeignKey("resources.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class Offering(Base):
+    """Usługa lokalu (punkty usługowe, gabinety): czas trwania i cena. Wprowadzana na stronie szczegółów lokalu."""
+
+    __tablename__ = "offerings"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    location_id: Mapped[int] = mapped_column(ForeignKey("locations.id", ondelete="CASCADE"), nullable=False)
+    location_id: Mapped[int] = mapped_column(ForeignKey("locations.id", ondelete="CASCADE"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    price: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
+
+    # Kto wykonuje usługę. Pusta lista = każdy aktywny zasób lokalu.
+    resources: Mapped[list["Resource"]] = relationship(secondary=offering_resources, order_by="Resource.id")
+
+
+class Resource(Base):
+    """To, co się rezerwuje: pokój, stolik, stanowisko albo specjalista - zależnie od typu lokali konta
+    (app/venue_types.py)."""
+
+    __tablename__ = "resources"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("locations.id", ondelete="CASCADE"), index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Liczba osób (pokój, stolik); dla stanowisk i specjalistów zwykle 1.
     capacity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="2")
-    price_per_night: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
-    amenities: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    # Cena za jednostkę rezerwacji (noclegi: za noc). Typy bez ceny przy zasobie mają 0.
+    price: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+    # Opis widoczny dla asystenta (noclegi: udogodnienia).
+    description: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    # False = zasób widoczny dla właściciela, ale niedostępny dla asystentów głosowych i sprzątających.
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
+    # Tylko noclegi: ręczne "do posprzątania" ustawione przez właściciela - obowiązuje do następnego
+    # wpisu w room_cleanings.
+    manual_dirty_at: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # Tylko noclegi: zasób „cały lokal” - rezerwacja na cały obiekt, gdy konto działa bez pokoi
+    # (konfigurator, moduł „Lokale”). Każdy lokal noclegowy ma co najwyżej jeden taki zasób.
+    is_whole_location: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
 
-    reservations: Mapped[list["Reservation"]] = relationship(cascade="all, delete-orphan")
+    bookings: Mapped[list["Booking"]] = relationship(cascade="all, delete-orphan", order_by="Booking.start_at")
 
 
-class Reservation(Base):
-    __tablename__ = "reservations"
+class Booking(Base):
+    """Rezerwacja zasobu na przedział czasu. Noclegi: od dnia przyjazdu 15:00 do dnia wyjazdu 11:00
+    (patrz stay_bounds w app/venue_types.py)."""
+
+    __tablename__ = "bookings"
+    __table_args__ = (Index("ix_bookings_resource_start", "resource_id", "start_at"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False)
+    resource_id: Mapped[int] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"), nullable=False)
     guest_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    check_in: Mapped[datetime.date] = mapped_column(Date, nullable=False)
-    check_out: Mapped[datetime.date] = mapped_column(Date, nullable=False)
+    # Czas lokalny bez strefy.
+    start_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    end_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    # Liczba osób (stolik); NULL, gdy typ lokali jej nie wymaga.
+    party_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Zarezerwowana usługa (punkty usługowe, gabinety); NULL w pozostałych typach.
+    offering_id: Mapped[int | None] = mapped_column(ForeignKey("offerings.id", ondelete="SET NULL"), nullable=True)
     # NULL = rezerwacja wprowadzona ręcznie, bez udziału wirtualnego asystenta.
     assistant_id: Mapped[int | None] = mapped_column(
         ForeignKey("assistants.id", ondelete="SET NULL"), nullable=True
     )
+    guest_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # "pending" = przyjęta przez asystenta w rozmowie, czeka na potwierdzenie właściciela
+    # (termin jest już zablokowany); "confirmed" = potwierdzona lub wprowadzona ręcznie.
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="confirmed")
+    # Rozmowa, w której powstała rezerwacja (NULL dla rezerwacji ręcznych).
+    call_id: Mapped[int | None] = mapped_column(
+        ForeignKey("calls.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+
+    # Daty pobytu (noclegi) - dzień rozpoczęcia i zakończenia rezerwacji. Działają też w zapytaniach SQL.
+    @hybrid_property
+    def check_in(self) -> datetime.date:
+        return self.start_at.date()
+
+    @check_in.inplace.expression
+    @classmethod
+    def _check_in_expression(cls):
+        return type_coerce(func.date(cls.start_at), Date)
+
+    @hybrid_property
+    def check_out(self) -> datetime.date:
+        return self.end_at.date()
+
+    @check_out.inplace.expression
+    @classmethod
+    def _check_out_expression(cls):
+        return type_coerce(func.date(cls.end_at), Date)
+
+    @classmethod
+    def overlapping(cls, resource_id, start_at: datetime.datetime, end_at: datetime.datetime):
+        """Zapytanie o rezerwacje zasobu nakładające się na podany przedział (jeden warunek dla wszystkich typów).
+
+        Rezerwacja „całego lokalu” koliduje z każdą rezerwacją pokoju w tym lokalu i odwrotnie - dzięki temu
+        przełączenie konta między trybem z pokojami i bez nich nigdy nie dopuści do podwójnej rezerwacji.
+        resource_id może być liczbą albo kolumną zapytania zewnętrznego (np. Resource.id)."""
+        booked = aliased(Resource)
+        target = aliased(Resource)
+        same_location_whole = (
+            select(target.id)
+            .where(
+                target.id == resource_id,
+                target.location_id == booked.location_id,
+                or_(target.is_whole_location.is_(True), booked.is_whole_location.is_(True)),
+            )
+            # resource_id bywa kolumną zapytania zewnętrznego - korelujemy wszystko poza własnym aliasem.
+            .correlate_except(target)
+            .exists()
+        )
+        return (
+            select(cls.id)
+            .join(booked, cls.resource_id == booked.id)
+            .where(
+                cls.start_at < end_at,
+                cls.end_at > start_at,
+                or_(cls.resource_id == resource_id, same_location_whole),
+            )
+        )
 
 
-assistant_locations = Table(
-    "assistant_locations",
+class RoomCleaning(Base):
+    """Wpis w dzienniku sprzątania (moduł tylko dla noclegów) - jeden wiersz na każde oznaczenie pokoju
+    jako posprzątanego. room_id wskazuje zasób (resources.id)."""
+
+    __tablename__ = "room_cleanings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"), index=True, nullable=False)
+    cleaned_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    cleaned_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+
+
+cleaner_locations = Table(
+    "cleaner_locations",
     Base.metadata,
-    Column("assistant_id", ForeignKey("assistants.id", ondelete="CASCADE"), primary_key=True),
+    Column("cleaner_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
     Column("location_id", ForeignKey("locations.id", ondelete="CASCADE"), primary_key=True),
 )
 
@@ -105,17 +267,93 @@ class Assistant(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
-    # "active" | "offline" | "in_call" - "in_call" jest tylko obserwowanym stanem, przełącznik ustawia active/offline
+    # "active" | "offline" - włącza i wyłącza odbieranie połączeń (trwające rozmowy: /api/calls/live)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
+    # Zawsze „Wojciech” - identyfikator głosu w Fish Audio bierzemy z settings.assistant_voice_id (voice_id nieużywane).
     voice: Mapped[str] = mapped_column(String(255), nullable=False)
+    voice_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Pierwsze zdanie wypowiadane po odebraniu połączenia; puste = domyślne powitanie.
+    greeting: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    # Numer w formacie E.164, pod którym asystent odbiera połączenia.
+    phone_number: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
     traits: Mapped[str] = mapped_column(String(2000), nullable=False)
-    max_concurrent_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     minutes_used: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc)
     )
 
-    locations: Mapped[list["Location"]] = relationship(secondary=assistant_locations)
+    # Asystent nie jest przypisany do budynków - obsługuje wszystkie obiekty swojego właściciela.
+    # Relacja tylko do odczytu, żeby reszta kodu (prompt, rezerwacje) mogła z niej korzystać.
+    locations: Mapped[list["Location"]] = relationship(
+        "Location",
+        primaryjoin="Assistant.user_id == foreign(Location.user_id)",
+        viewonly=True,
+        order_by="Location.id",
+    )
+
+
+class Call(Base):
+    __tablename__ = "calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    assistant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("assistants.id", ondelete="SET NULL"), nullable=True
+    )
+    # Nazwa pokoju LiveKit - jedno połączenie to jeden pokój.
+    room_name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    caller_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # "in_progress" | "completed"
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    started_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc)
+    )
+    ended_at: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # JSON: lista {"role": "user" | "assistant", "text": "..."}
+    transcript: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
+    # Nazwa pliku z nagraniem w katalogu backend/recordings (NULL = brak nagrania).
+    recording_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Wynik rozmowy: "booked" | "handoff" | "info" | "failed" (NULL = ustalany z transkrypcji, patrz call_stats).
+    outcome: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Dla outcome="failed": no_availability | not_completed | booking_error | no_speech |
+    # assistant_offline | limit_exceeded
+    failure_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class AccountModule(Base):
+    """Wybór klienta w konfiguratorze: czy dany moduł jest włączony i z jakimi ustawieniami (app/modules.py)."""
+
+    __tablename__ = "account_modules"
+    __table_args__ = (UniqueConstraint("user_id", "module_key", name="uq_account_modules_user_module"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    module_key: Mapped[str] = mapped_column(String(40), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
+    # JSON walidowany schematem modułu (np. AssistantModuleConfig). NULL = ustawienia domyślne.
+    config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.datetime.now(datetime.timezone.utc),
+        onupdate=lambda: datetime.datetime.now(datetime.timezone.utc),
+    )
+
+
+class BusinessProfile(Base):
+    """Główne informacje o firmie klienta - wspólne dla wszystkich jego lokali (strona „Główne informacje”)."""
+
+    __tablename__ = "business_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    # JSON walidowany schematem BusinessProfile (schemas.py).
+    data: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.datetime.now(datetime.timezone.utc),
+        onupdate=lambda: datetime.datetime.now(datetime.timezone.utc),
+    )
 
 
 class ClientUsage(Base):
@@ -125,3 +363,122 @@ class ClientUsage(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
     minutes_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     minutes_included: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+# --- Środowisko pokazowe (konta demo) ---
+# Celowo osobne tabele: konta pokazowe nie mają dostępu do danych systemu, a system nie widzi ich danych.
+# Konto żyje tydzień (DemoAccount.expires_at); po wygaśnięciu jest usuwane razem z danymi (app/demo.py).
+
+
+class DemoAccount(Base):
+    __tablename__ = "demo_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    # Opis dla administratora i nazwa wyświetlana w środowisku pokazowym (np. firma, dla której jest pokaz).
+    label: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    # Kiedy klient zakończył konfigurację po pierwszym logowaniu. NULL = przy logowaniu pokazujemy kreator.
+    configured_at: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    sessions: Mapped[list["DemoSession"]] = relationship(cascade="all, delete-orphan")
+    calls: Mapped[list["DemoCall"]] = relationship(cascade="all, delete-orphan")
+    assistant: Mapped["DemoAssistant | None"] = relationship(cascade="all, delete-orphan", uselist=False)
+    location: Mapped["DemoLocation | None"] = relationship(cascade="all, delete-orphan", uselist=False)
+
+
+class DemoSession(Base):
+    __tablename__ = "demo_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # SHA-256 tokena z ciasteczka - jak w sessions; ciasteczko to samo, ale tokeny demo nie istnieją w sessions.
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    account_id: Mapped[int] = mapped_column(ForeignKey("demo_accounts.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc)
+    )
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+
+    account: Mapped["DemoAccount"] = relationship(back_populates="sessions")
+
+
+class DemoAssistant(Base):
+    """Jedyny asystent konta pokazowego - sama konfiguracja, bez telefonu i rozmów."""
+
+    __tablename__ = "demo_assistants"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("demo_accounts.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    voice: Mapped[str] = mapped_column(String(255), nullable=False)
+    greeting: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    traits: Mapped[str] = mapped_column(String(2000), nullable=False, server_default="")
+
+
+class DemoLocation(Base):
+    """Jedyny lokal konta pokazowego - to on jest rezerwowany (w wersji pokazowej nie ma pokoi)."""
+
+    __tablename__ = "demo_locations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("demo_accounts.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    address: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    description: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    # Położenie na mapie - ustawiane wyszukiwarką adresu albo pinezką (jak w systemie). Domyślnie środek Warszawy.
+    latitude: Mapped[float] = mapped_column(Float, nullable=False, server_default="52.2297")
+    longitude: Mapped[float] = mapped_column(Float, nullable=False, server_default="21.0122")
+    # Ile osób mieści lokal i ile kosztuje noc - asystent podaje cenę pobytu i odrzuca za duże grupy.
+    capacity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="4")
+    price: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+
+    bookings: Mapped[list["DemoBooking"]] = relationship(cascade="all, delete-orphan")
+
+
+class DemoBooking(Base):
+    """Rezerwacja całego lokalu na pobyt - w danym terminie lokal ma najwyżej jedną rezerwację."""
+
+    __tablename__ = "demo_bookings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    location_id: Mapped[int] = mapped_column(
+        ForeignKey("demo_locations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    guest_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    check_in: Mapped[datetime.date] = mapped_column(Date, nullable=False)
+    check_out: Mapped[datetime.date] = mapped_column(Date, nullable=False)
+    # Rozmowa testowa, w której asystent przyjął rezerwację (NULL = dodana ręcznie w kalendarzu).
+    call_id: Mapped[int | None] = mapped_column(
+        ForeignKey("demo_calls.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+
+
+class DemoCall(Base):
+    """Rozmowa testowa z asystentem w wersji pokazowej (przeglądarka zamiast telefonu).
+
+    Serwer zapisuje ją sam przy każdej wymianie zdań - historia i statystyki nie zależą od tego,
+    czy klient kliknie „zakończ”."""
+
+    __tablename__ = "demo_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("demo_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    started_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    ended_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    # JSON: lista {"role": "user" | "assistant", "text": "..."}
+    transcript: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
+    # "booked" | "handoff" | "info" - jak w rozmowach systemu (rezerwacje w teście są symulowane).
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False, server_default="info")
+    # Asystent zakończył rozmowę narzędziem end_call - kolejne wiadomości w tej rozmowie są odrzucane.
+    ended: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")

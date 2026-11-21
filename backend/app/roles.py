@@ -1,0 +1,18 @@
+from typing import Literal
+
+ADMINISTRATOR = "administrator"
+CLIENT = "client"
+ROOM_CLEANER = "room_cleaner"
+# Administrator całego systemu: widzi przegląd wszystkich kont i zarządza środowiskiem pokazowym.
+# Nie zarządza własnymi obiektami i nie da się go nadać z panelu administratora - tylko poleceniem
+# `uv run python -m app.cli create-system-admin` (app/cli.py).
+SYSTEM_ADMIN = "system_admin"
+
+Role = Literal["administrator", "client", "room_cleaner", "system_admin"]
+# Role, które administrator może nadawać w swoim panelu.
+AssignableRole = Literal["administrator", "client", "room_cleaner"]
+
+# Role zarządzające własnymi obiektami (lokalizacje, asystenci, rezerwacje).
+MANAGER_ROLES = (ADMINISTRATOR, CLIENT)
+# Role z dostępem do widoku sprzątania.
+CLEANING_ROLES = (ADMINISTRATOR, ROOM_CLEANER)

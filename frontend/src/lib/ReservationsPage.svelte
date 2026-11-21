@@ -2,8 +2,21 @@
   import { fade, fly, slide } from "svelte/transition";
   import { cubicInOut } from "svelte/easing";
   import { API_BASE } from "./api.js";
+  import { capitalizeName } from "./format.js";
+  import BookingFields from "./BookingFields.svelte";
+  import {
+    DEFAULT_VENUE,
+    bookingFormError,
+    bookingPayload,
+    bookingTag,
+    bookingToForm,
+    bookingWhen,
+    capitalize,
+    emptyBookingForm,
+    loadOfferingsByLocation,
+  } from "./venue.js";
 
-  let { onBack } = $props();
+  let { onBack, venue = DEFAULT_VENUE } = $props();
 
   let reservations = $state([]);
   let loading = $state(true);
@@ -21,7 +34,7 @@
   async function load() {
     loading = true;
     try {
-      const res = await fetch(`${API_BASE}/api/reservations`, { credentials: "include" });
+      const res = await fetch(`${API_BASE}/api/bookings`, { credentials: "include" });
       if (res.ok) {
         reservations = await res.json();
       }
@@ -30,7 +43,124 @@
     }
   }
 
+  async function loadRooms() {
+    try {
+      const res = await fetch(`${API_BASE}/api/resources`, { credentials: "include" });
+      if (!res.ok) return;
+      rooms = await res.json();
+      if (venue.uses_services) offeringsByLocation = await loadOfferingsByLocation(rooms);
+    } catch {
+      formError = "Nie udało się pobrać listy zasobów lub usług.";
+    }
+  }
+
+  async function refreshReservations() {
+    const res = await fetch(`${API_BASE}/api/bookings`, { credentials: "include" });
+    if (res.ok) reservations = await res.json();
+  }
+
   load();
+  loadRooms();
+
+  // ---------------------------------------------------------------------
+  // Tworzenie i edycja rezerwacji (formularz w panelu bocznym)
+  // ---------------------------------------------------------------------
+
+  let rooms = $state([]);
+  let offeringsByLocation = $state({});
+  let formOpen = $state(false);
+  let editingId = $state(null); // null = nowa rezerwacja
+  let form = $state(emptyBookingForm([], ""));
+  let formError = $state("");
+  let saving = $state(false);
+
+  // Numer telefonu: tylko cyfry; poprawny numer ma 9 cyfr i jest wyświetlany jako "123 456 789".
+  function phoneDigits(value) {
+    return (value ?? "").replace(/\D/g, "");
+  }
+
+  function formatPhone(value) {
+    let digits = phoneDigits(value);
+    if (digits.length === 11 && digits.startsWith("48")) digits = digits.slice(2);
+    if (digits.length !== 9) return digits;
+    return digits.replace(/(\d{3})(?=\d)/g, "$1 ");
+  }
+
+  function onPhoneInput() {
+    let digits = phoneDigits(form.guest_phone);
+    // Wklejony numer z prefiksem kraju (+48 ...) – prefiks pomijamy.
+    if (digits.length >= 11 && digits.startsWith("48")) digits = digits.slice(2);
+    form.guest_phone = formatPhone(digits.slice(0, 9));
+  }
+
+  let phoneInvalid = $derived(form.guest_phone !== "" && phoneDigits(form.guest_phone).length !== 9);
+
+  function openCreateForm() {
+    editingId = null;
+    focusedId = null;
+    form = emptyBookingForm(rooms, todayIso);
+    formError = "";
+    formOpen = true;
+  }
+
+  function openEditForm(reservation) {
+    editingId = reservation.id;
+    form = { ...bookingToForm(reservation), guest_phone: formatPhone(reservation.guest_phone) };
+    formError = "";
+    formOpen = true;
+  }
+
+  function closeForm() {
+    formOpen = false;
+  }
+
+  async function submitForm(event) {
+    event.preventDefault();
+    formError = "";
+
+    if (phoneInvalid) {
+      formError = "Numer telefonu musi składać się z 9 cyfr.";
+      return;
+    }
+    formError = bookingFormError(form, venue);
+    if (formError) return;
+
+    saving = true;
+    try {
+      const url = editingId === null ? `${API_BASE}/api/bookings` : `${API_BASE}/api/bookings/${editingId}`;
+      const res = await fetch(url, {
+        method: editingId === null ? "POST" : "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bookingPayload(form, venue, form.guest_phone.trim() || null)),
+      });
+      if (res.status === 409) {
+        const body = await res.json().catch(() => ({}));
+        if (body.detail === "Room needs cleaning") {
+          formError =
+            "Pokój czeka na sprzątanie po poprzednim gościu - nie można go teraz zarezerwować na pobyt zaczynający się dziś. Wybierz późniejszą datę albo poczekaj, aż zostanie posprzątany.";
+        } else if (venue.unit === "slot" && typeof body.detail === "string") {
+          // Rezerwacje na godziny: backend zwraca gotowy komunikat po polsku (np. za mały stolik).
+          formError = body.detail;
+        } else {
+          formError = "Ten termin jest już zajęty.";
+        }
+        return;
+      }
+      if (!res.ok) {
+        formError = "Nie udało się zapisać rezerwacji.";
+        return;
+      }
+      const saved = await res.json();
+      await refreshReservations();
+      formOpen = false;
+      openDetail(saved);
+    } catch {
+      formError = "Nie udało się połączyć z serwerem.";
+    } finally {
+      saving = false;
+    }
+  }
 
   const weekdayLabels = ["Pn", "Wt", "Śr", "Cz", "Pt", "So", "Nd"];
   const monthNames = [
@@ -42,11 +172,6 @@
   function formatDate(iso) {
     const [year, month, day] = iso.split("-");
     return `${day}.${month}.${year}`;
-  }
-
-  function nightsBetween(startIso, endIso) {
-    const diff = new Date(endIso) - new Date(startIso);
-    return Math.round(diff / 86400000);
   }
 
   function reservationWord(n) {
@@ -131,6 +256,10 @@
   }
 
   let hasActiveFilters = $derived(selectedLocations.size > 0 || !!rangeStart || searchText.trim().length > 0);
+
+  // Na wąskim ekranie filtry lokalizacji i dat są zwinięte pod przyciskiem, żeby lista była od razu widoczna.
+  let filtersOpen = $state(false);
+  let hiddenFilterCount = $derived(selectedLocations.size + (rangeStart ? 1 : 0));
 
   let filteredReservations = $derived.by(() => {
     const q = searchText.trim().toLowerCase();
@@ -277,9 +406,11 @@
   }
 
   $effect(() => {
-    if (focusedId === null) return;
+    if (focusedId === null && !formOpen) return;
     function onKeydown(event) {
-      if (event.key === "Escape") closeDetail();
+      if (event.key !== "Escape") return;
+      if (formOpen) closeForm();
+      else closeDetail();
     }
     window.addEventListener("keydown", onKeydown);
     return () => window.removeEventListener("keydown", onKeydown);
@@ -290,15 +421,20 @@
   <button class="back-link" onclick={onBack}><i class="fa-solid fa-arrow-left"></i> Wróć do panelu</button>
 
   <div class="page-header">
-    <h1>Wszystkie <span class="highlight">rezerwacje</span></h1>
-    <p>Filtruj po lokalizacji i dacie, sprawdzaj długość pobytu i który asystent obsłużył rezerwację.</p>
+    <div>
+      <h1>Wszystkie <span class="highlight">rezerwacje</span></h1>
+      <p>Filtruj po lokalizacji i dacie, sprawdzaj długość pobytu i który asystent obsłużył rezerwację.</p>
+    </div>
+    <button type="button" class="btn-add" onclick={openCreateForm} disabled={rooms.length === 0}>
+      <i class="fa-solid fa-plus"></i> Nowa rezerwacja
+    </button>
   </div>
 
   {#if loading}
     <p class="loading-text">Ładowanie...</p>
   {:else}
     <div class="reservations-layout" class:has-focus={focusedId !== null}>
-      <aside class="filters-panel">
+      <aside class="filters-panel" class:filters-open={filtersOpen}>
         <div class="filter-block">
           <label class="filter-label" for="guest-search">Szukaj gościa</label>
           <div class="search-input">
@@ -307,7 +443,20 @@
           </div>
         </div>
 
-        <div class="filter-block">
+        <button
+          type="button"
+          class="filters-toggle"
+          aria-expanded={filtersOpen}
+          onclick={() => (filtersOpen = !filtersOpen)}
+        >
+          <span>
+            <i class="fa-solid fa-sliders"></i> Lokalizacja i daty
+            {#if hiddenFilterCount > 0}<span class="filters-count">{hiddenFilterCount}</span>{/if}
+          </span>
+          <i class="fa-solid fa-chevron-down filters-chevron" class:open={filtersOpen}></i>
+        </button>
+
+        <div class="filter-block filter-collapsible">
           <span class="filter-label">Lokalizacja</span>
           {#if locationOptions.length === 0}
             <p class="filter-empty">Brak lokalizacji z rezerwacjami.</p>
@@ -328,7 +477,7 @@
           {/if}
         </div>
 
-        <div class="filter-block">
+        <div class="filter-block filter-collapsible">
           <div class="filter-label-row">
             <span class="filter-label">Zakres dat</span>
             {#if rangeStart}
@@ -432,14 +581,21 @@
                       >
                         <div class="card-top">
                           <div class="card-guest">
-                            <span class="guest-name">{r.guest_name}</span>
-                            <span class="nights-pill">{nightsBetween(r.check_in, r.check_out)} noc(e)</span>
+                            <span class="guest-name">{capitalizeName(r.guest_name)}</span>
+                            <span class="nights-pill">{bookingTag(r, venue)}</span>
+                            {#if r.status === "pending"}
+                              <span class="pending-pill" title="Przyjęta przez asystenta - potwierdź ją w Podsumowaniach rozmów">
+                                Do potwierdzenia
+                              </span>
+                            {/if}
                           </div>
                         </div>
 
                         <div class="card-meta">
                           <span><i class="fa-solid fa-location-dot"></i> {r.location_name}</span>
-                          <span><i class="fa-solid fa-door-open"></i> {r.room_name}</span>
+                          {#if venue.use_rooms !== false}
+                            <span><i class="fa-solid fa-door-open"></i> {r.resource_name}</span>
+                          {/if}
                         </div>
 
                         <div class="card-assistant">
@@ -484,7 +640,64 @@
   {/if}
 </div>
 
-{#if focusedReservation}
+{#if formOpen}
+  <button
+    type="button"
+    class="detail-overlay-backdrop"
+    transition:fade={{ duration: 200 }}
+    onclick={closeForm}
+    aria-label="Zamknij formularz"
+  ></button>
+
+  <div class="detail-drawer" transition:fly={{ x: 380, duration: 320, easing: cubicInOut }}>
+    <span class="detail-blob" aria-hidden="true"></span>
+
+    <button type="button" class="detail-close" onclick={closeForm} aria-label="Zamknij">
+      <i class="fa-solid fa-xmark"></i>
+    </button>
+
+    <div class="detail-header">
+      <span class="detail-eyebrow">{editingId === null ? "Rezerwacja ręczna" : `Rezerwacja #${editingId}`}</span>
+      <h2>{editingId === null ? "Nowa rezerwacja" : "Edytuj rezerwację"}</h2>
+    </div>
+
+    <form class="reservation-form" onsubmit={submitForm}>
+      {#if formError}<div class="form-error">{formError}</div>{/if}
+
+      <div class="form-field">
+        <label for="res-guest">Imię i nazwisko gościa</label>
+        <input id="res-guest" class="field-input" type="text" bind:value={form.guest_name} required maxlength="255" />
+      </div>
+
+      <div class="form-field">
+        <label for="res-phone">Telefon (opcjonalnie)</label>
+        <input
+          id="res-phone"
+          class="field-input"
+          class:invalid={phoneInvalid}
+          type="tel"
+          inputmode="numeric"
+          placeholder="123 456 789"
+          bind:value={form.guest_phone}
+          oninput={onPhoneInput}
+          autocomplete="tel-national"
+        />
+        {#if phoneInvalid}
+          <span class="field-error">Numer telefonu musi składać się z 9 cyfr.</span>
+        {/if}
+      </div>
+
+      <BookingFields bind:form resources={rooms} {venue} {offeringsByLocation} idPrefix="res" />
+
+      <div class="form-actions">
+        <button type="submit" class="btn-primary" disabled={saving}>
+          {saving ? "Zapisywanie..." : editingId === null ? "Dodaj rezerwację" : "Zapisz zmiany"}
+        </button>
+        <button type="button" class="btn-secondary" onclick={closeForm}>Anuluj</button>
+      </div>
+    </form>
+  </div>
+{:else if focusedReservation}
   <button
     type="button"
     class="detail-overlay-backdrop"
@@ -502,10 +715,9 @@
 
     <div class="detail-header">
       <span class="detail-eyebrow">Rezerwacja #{focusedReservation.id}</span>
-      <h2>{focusedReservation.guest_name}</h2>
+      <h2>{capitalizeName(focusedReservation.guest_name)}</h2>
       <p class="detail-dates">
-        {formatDate(focusedReservation.check_in)} – {formatDate(focusedReservation.check_out)}
-        · {nightsBetween(focusedReservation.check_in, focusedReservation.check_out)} noc(e)
+        {bookingWhen(focusedReservation, venue)} · {bookingTag(focusedReservation, venue)}
       </p>
     </div>
 
@@ -514,10 +726,12 @@
         <span class="detail-info-label"><i class="fa-solid fa-location-dot"></i> Lokalizacja</span>
         <span class="detail-info-value">{focusedReservation.location_name}</span>
       </div>
-      <div class="detail-info-item">
-        <span class="detail-info-label"><i class="fa-solid fa-door-open"></i> Pokój</span>
-        <span class="detail-info-value">{focusedReservation.room_name}</span>
-      </div>
+      {#if venue.use_rooms !== false}
+        <div class="detail-info-item">
+          <span class="detail-info-label"><i class="fa-solid fa-door-open"></i> {capitalize(venue.resource_singular)}</span>
+          <span class="detail-info-value">{focusedReservation.resource_name}</span>
+        </div>
+      {/if}
     </div>
 
     <div class="detail-assistant-card">
@@ -542,6 +756,17 @@
         </div>
       {/if}
     </div>
+
+    {#if focusedReservation.guest_phone}
+      <div class="detail-info-item">
+        <span class="detail-info-label"><i class="fa-solid fa-phone"></i> Telefon</span>
+        <span class="detail-info-value">{focusedReservation.guest_phone}</span>
+      </div>
+    {/if}
+
+    <button type="button" class="btn-secondary btn-edit" onclick={() => openEditForm(focusedReservation)}>
+      <i class="fa-solid fa-pen"></i> Edytuj rezerwację
+    </button>
 
     {#if detailMonth}
       <div class="detail-calendar">
@@ -586,7 +811,7 @@
 <style>
   .reservations-page {
     width: 100%;
-    max-width: min(1600px, 94vw);
+    max-width: none;
     margin: 0 auto;
   }
 
@@ -596,7 +821,7 @@
     gap: 8px;
     background: none;
     border: none;
-    color: #666;
+    color: var(--text-500);
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
@@ -609,7 +834,151 @@
   }
 
   .page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
     margin-bottom: 32px;
+  }
+
+  .btn-add {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--strong-bg);
+    color: var(--on-strong);
+    border: none;
+    border-radius: 6px;
+    padding: 12px 22px;
+    font-size: 15px;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+  }
+
+  .btn-add:hover:not(:disabled) {
+    background: var(--pink);
+  }
+
+  .btn-add:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* --- formularz rezerwacji --- */
+
+  .reservation-form {
+    position: relative;
+    z-index: 1;
+  }
+
+  .form-field {
+    margin-bottom: 16px;
+  }
+
+  .form-field label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-800);
+    margin-bottom: 6px;
+  }
+
+  .field-input {
+    width: 100%;
+    padding: 12px 14px;
+    border: 1px solid var(--border-gray);
+    border-radius: 8px;
+    font-size: 15px;
+    font-family: inherit;
+    background: var(--surface);
+  }
+
+  .field-input:focus {
+    outline: none;
+    border-color: var(--pink);
+    box-shadow: 0 0 0 1px var(--pink);
+  }
+
+  .field-input.invalid {
+    border-color: var(--pink-text);
+  }
+
+  .field-error {
+    display: block;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--pink-text);
+  }
+
+  .form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .form-error {
+    background: var(--pink-soft);
+    color: var(--pink-text);
+    border: 1px solid var(--pink-border);
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 14px;
+    margin-bottom: 16px;
+  }
+
+  .form-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 8px;
+  }
+
+  .btn-primary {
+    background: var(--strong-bg);
+    color: var(--on-strong);
+    border: none;
+    border-radius: 6px;
+    padding: 12px 22px;
+    font-size: 15px;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: var(--pink);
+  }
+
+  .btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .btn-secondary {
+    background: var(--surface);
+    color: var(--text-800);
+    border: 1px solid var(--border-gray);
+    border-radius: 6px;
+    padding: 12px 22px;
+    font-size: 15px;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 0.2s ease, color 0.2s ease;
+  }
+
+  .btn-secondary:hover {
+    border-color: var(--pink);
+    color: var(--pink);
+  }
+
+  .btn-edit {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
   }
 
   .page-header h1 {
@@ -619,12 +988,12 @@
   }
 
   .page-header p {
-    color: #666;
+    color: var(--text-500);
     font-size: 16px;
   }
 
   .loading-text {
-    color: #666;
+    color: var(--text-500);
   }
 
   .reservations-layout {
@@ -640,8 +1009,8 @@
     display: flex;
     flex-direction: column;
     gap: 22px;
-    background: white;
-    border: 1px solid #eaeaea;
+    background: var(--surface);
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 22px;
     position: sticky;
@@ -665,7 +1034,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.5px;
-    color: #999;
+    color: var(--text-300);
   }
 
   .filter-label-row {
@@ -675,8 +1044,57 @@
   }
 
   .filter-empty {
-    color: #999;
+    color: var(--text-300);
     font-size: 13px;
+  }
+
+  /* Przycisk rozwijania filtrów - tylko w układzie jednokolumnowym (patrz @media niżej). */
+  .filters-toggle {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 11px 14px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-800);
+    cursor: pointer;
+  }
+
+  .filters-toggle > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .filters-toggle > span > i {
+    color: var(--pink);
+    font-size: 13px;
+  }
+
+  .filters-count {
+    background: var(--pink);
+    color: white;
+    border-radius: 999px;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 18px;
+  }
+
+  .filters-chevron {
+    font-size: 12px;
+    color: var(--text-300);
+    transition: transform 0.2s ease;
+  }
+
+  .filters-chevron.open {
+    transform: rotate(180deg);
   }
 
   .clear-link {
@@ -703,7 +1121,7 @@
   }
 
   .search-input i {
-    color: #999;
+    color: var(--text-300);
     font-size: 13px;
   }
 
@@ -727,8 +1145,8 @@
     align-items: center;
     gap: 6px;
     border: 1px solid var(--border-gray);
-    background: white;
-    color: #555;
+    background: var(--surface);
+    color: var(--text-600);
     border-radius: 999px;
     padding: 7px 13px;
     font-size: 12.5px;
@@ -759,7 +1177,7 @@
   }
 
   .filter-calendar {
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 12px;
   }
@@ -785,8 +1203,8 @@
     height: 26px;
     border-radius: 50%;
     border: 1px solid var(--border-gray);
-    background: white;
-    color: #333;
+    background: var(--surface);
+    color: var(--text-800);
     font-size: 11px;
     cursor: pointer;
     transition: border-color 0.2s ease, color 0.2s ease;
@@ -808,7 +1226,7 @@
     text-align: center;
     font-size: 10px;
     font-weight: 700;
-    color: #bbb;
+    color: var(--text-200);
     text-transform: uppercase;
   }
 
@@ -834,7 +1252,7 @@
     background: none;
     font-size: 11.5px;
     font-family: inherit;
-    color: #333;
+    color: var(--text-800);
     cursor: pointer;
     transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
   }
@@ -844,7 +1262,7 @@
   }
 
   .filter-day:not(.empty):not(.detail-day):hover {
-    background: #fff0f5;
+    background: var(--pink-soft);
   }
 
   .filter-day.today {
@@ -853,7 +1271,7 @@
   }
 
   .filter-day.in-range {
-    background: #ffd9ea;
+    background: var(--pink-soft-2);
   }
 
   .filter-day.range-edge {
@@ -864,7 +1282,7 @@
 
   .filter-hint {
     font-size: 12px;
-    color: #666;
+    color: var(--text-500);
     font-weight: 600;
   }
 
@@ -879,7 +1297,7 @@
     padding: 10px;
     font-size: 12.5px;
     font-weight: 600;
-    color: #666;
+    color: var(--text-500);
     font-family: inherit;
     cursor: pointer;
     transition: border-color 0.2s ease, color 0.2s ease;
@@ -902,7 +1320,7 @@
   .results-summary {
     font-size: 13px;
     font-weight: 600;
-    color: #999;
+    color: var(--text-300);
   }
 
   .empty-state {
@@ -911,15 +1329,15 @@
     align-items: center;
     gap: 12px;
     padding: 60px 20px;
-    background: white;
+    background: var(--surface);
     border: 1px dashed var(--border-gray);
     border-radius: 12px;
-    color: #999;
+    color: var(--text-300);
   }
 
   .empty-state i {
     font-size: 28px;
-    color: #ddd;
+    color: var(--text-100);
   }
 
   .reservation-section {
@@ -954,8 +1372,8 @@
   }
 
   .section-count {
-    background: #f2f2f2;
-    color: #666;
+    background: var(--surface-3);
+    color: var(--text-500);
     font-size: 11px;
     font-weight: 700;
     border-radius: 999px;
@@ -964,7 +1382,7 @@
 
   .section-chevron {
     font-size: 12px;
-    color: #999;
+    color: var(--text-300);
     transition: transform 0.25s ease;
   }
 
@@ -984,8 +1402,8 @@
     flex-direction: column;
     gap: 12px;
     text-align: left;
-    background: white;
-    border: 1px solid #eaeaea;
+    background: var(--surface);
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 18px;
     font-family: inherit;
@@ -1032,8 +1450,18 @@
 
   .nights-pill {
     align-self: flex-start;
-    background: #fff0f5;
+    background: var(--pink-soft);
     color: var(--pink);
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 999px;
+    padding: 2px 9px;
+  }
+
+  .pending-pill {
+    align-self: flex-start;
+    background: var(--pink);
+    color: white;
     font-size: 11px;
     font-weight: 700;
     border-radius: 999px;
@@ -1048,7 +1476,7 @@
 
   .card-meta span {
     font-size: 12.5px;
-    color: #666;
+    color: var(--text-500);
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -1065,7 +1493,7 @@
     align-items: center;
     gap: 8px;
     padding-top: 4px;
-    border-top: 1px dashed #eee;
+    border-top: 1px dashed var(--border-soft);
   }
 
   .assistant-avatar {
@@ -1088,18 +1516,18 @@
   }
 
   .assistant-avatar-empty {
-    background: #eee;
-    color: #999;
+    background: var(--surface-4);
+    color: var(--text-300);
   }
 
   .assistant-name {
     font-size: 12.5px;
     font-weight: 600;
-    color: #444;
+    color: var(--text-700);
   }
 
   .assistant-name-empty {
-    color: #999;
+    color: var(--text-300);
     font-style: italic;
     font-weight: 500;
   }
@@ -1107,7 +1535,7 @@
   .card-mini-calendar {
     margin-top: 2px;
     padding-top: 12px;
-    border-top: 1px solid #f2f2f2;
+    border-top: 1px solid var(--border-soft);
   }
 
   .mini-cal-label {
@@ -1116,7 +1544,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.4px;
-    color: #bbb;
+    color: var(--text-200);
     margin-bottom: 6px;
   }
 
@@ -1134,7 +1562,7 @@
   .mini-cal-cell {
     aspect-ratio: 1;
     border-radius: 2px;
-    background: #f5f5f5;
+    background: var(--surface-3);
   }
 
   .mini-cal-cell.empty {
@@ -1150,7 +1578,7 @@
   .detail-overlay-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(20, 20, 20, 0.35);
+    background: var(--scrim);
     border: none;
     z-index: 950;
     cursor: default;
@@ -1162,7 +1590,7 @@
     right: 0;
     bottom: 0;
     width: min(420px, 100vw);
-    background: white;
+    background: var(--surface);
     box-shadow: -20px 0 40px rgba(0, 0, 0, 0.12);
     z-index: 951;
     padding: 30px;
@@ -1194,8 +1622,8 @@
     height: 34px;
     border-radius: 50%;
     border: 1px solid var(--border-gray);
-    background: white;
-    color: #666;
+    background: var(--surface);
+    color: var(--text-500);
     cursor: pointer;
     transition: border-color 0.2s ease, color 0.2s ease;
     position: relative;
@@ -1217,7 +1645,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.5px;
-    color: #999;
+    color: var(--text-300);
   }
 
   .detail-header h2 {
@@ -1227,7 +1655,7 @@
   }
 
   .detail-dates {
-    color: #666;
+    color: var(--text-500);
     font-size: 14px;
   }
 
@@ -1241,8 +1669,8 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    background: #fafafa;
-    border: 1px solid #eaeaea;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 12px 14px;
   }
@@ -1252,7 +1680,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.4px;
-    color: #999;
+    color: var(--text-300);
     display: block;
   }
 
@@ -1271,8 +1699,8 @@
     display: flex;
     align-items: center;
     gap: 14px;
-    background: #fafafa;
-    border: 1px solid #eaeaea;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 14px 16px;
   }
@@ -1284,7 +1712,7 @@
   }
 
   .detail-calendar {
-    border: 1px solid #eaeaea;
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 14px;
   }
@@ -1300,21 +1728,160 @@
 
     .filters-panel {
       position: static;
+      gap: 14px;
+    }
+
+    .filters-toggle {
+      display: flex;
+    }
+
+    .filters-panel:not(.filters-open) .filter-collapsible {
+      display: none;
+    }
+
+    .filter-calendar {
+      width: 100%;
+      max-width: 380px;
     }
   }
 
   @media (max-width: 640px) {
+    .back-link {
+      margin-bottom: 16px;
+    }
+
+    .page-header {
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+
     .page-header h1 {
-      font-size: 28px;
+      font-size: 26px;
+      line-height: 1.25;
+    }
+
+    .page-header p {
+      font-size: 15px;
+    }
+
+    .btn-add {
+      width: 100%;
+      justify-content: center;
+      padding: 13px 22px;
+    }
+
+    .reservations-layout {
+      gap: 16px;
+    }
+
+    .filters-panel {
+      padding: 14px;
+    }
+
+    .search-input {
+      padding: 12px;
+    }
+
+    .chip {
+      padding: 9px 13px;
+      font-size: 13px;
+    }
+
+    .filter-calendar {
+      max-width: none;
+    }
+
+    .nav-btn-sm {
+      width: 34px;
+      height: 34px;
+    }
+
+    .filter-day {
+      font-size: 13px;
+    }
+
+    .results-panel {
+      gap: 18px;
+    }
+
+    .section-header {
+      padding: 6px 0;
+    }
+
+    .reservation-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    /* Karta na telefonie: dane po lewej, mały kalendarz pobytu po prawej - bez wysokiego bloku pod spodem. */
+    .reservation-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 104px;
+      align-items: start;
+      gap: 10px 16px;
+      max-width: none;
+      padding: 16px;
+    }
+
+    .card-top,
+    .card-meta,
+    .card-assistant {
+      grid-column: 1;
+      min-width: 0;
+    }
+
+    .card-mini-calendar {
+      grid-column: 2;
+      grid-row: 1 / span 3;
+      align-self: center;
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none;
+    }
+
+    /* Panele boczne zajmują cały ekran, razem z miejscem pod nagłówkiem strony. */
+    .detail-overlay-backdrop {
+      z-index: 1150;
     }
 
     .detail-drawer {
+      z-index: 1151;
       width: 100vw;
-      padding: 22px;
+      padding: 18px 18px 28px;
+      gap: 16px;
+    }
+
+    .detail-close {
+      width: 40px;
+      height: 40px;
+    }
+
+    .detail-header h2 {
+      font-size: 24px;
+      overflow-wrap: anywhere;
     }
 
     .detail-info-grid {
       grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    .field-input {
+      padding: 13px 14px;
+    }
+
+    .form-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0;
+    }
+
+    .form-actions > * {
+      flex: 1;
+      padding: 13px 16px;
+    }
+
+    .btn-edit {
+      padding: 13px 16px;
     }
   }
 </style>

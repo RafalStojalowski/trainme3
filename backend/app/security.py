@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import secrets
 
 from passlib.context import CryptContext
@@ -22,3 +23,13 @@ def generate_session_token() -> str:
 def hash_session_token(token: str) -> str:
     # To, co trafia do bazy - nieodwracalny skrót tokena z ciasteczka.
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def csrf_token_for(session_token: str) -> str:
+    # Token CSRF wyprowadzony z tokena sesji: nie wymaga kolumny w bazie, zmienia się z każdą
+    # sesją, a z niego samego nie da się odtworzyć ani ciasteczka, ani skrótu trzymanego w bazie.
+    return hmac.new(session_token.encode("utf-8"), b"csrf", hashlib.sha256).hexdigest()
+
+
+def csrf_token_matches(session_token: str, sent_token: str) -> bool:
+    return hmac.compare_digest(csrf_token_for(session_token).encode("utf-8"), sent_token.encode("utf-8"))
