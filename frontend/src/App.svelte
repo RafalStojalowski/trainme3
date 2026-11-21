@@ -593,7 +593,7 @@
       />
     {:else if user && activeView === "calendar"}
       {#if venue.unit === "slot"}
-        <DayCalendarPage onBack={goHome} {venue} />
+        <DayCalendarPage onBack={goHome} {venue} onOpenLocations={() => navigate("locations")} />
       {:else}
         <CalendarPage onBack={goHome} showRoom={venue.use_rooms !== false} />
       {/if}

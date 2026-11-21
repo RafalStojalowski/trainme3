@@ -6,3 +6,4 @@ app.db
 .env
 recordings/
 halslo
+app.db

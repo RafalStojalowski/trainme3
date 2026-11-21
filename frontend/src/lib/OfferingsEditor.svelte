@@ -12,6 +12,14 @@
   let form = $state(null);
   let saving = $state(false);
   let formError = $state("");
+  let formEl = $state();
+
+  // Otwarty formularz bywa poniżej widocznej części kolumny - przewijamy do niego, żeby „Zapisz” było pod ręką.
+  $effect(() => {
+    if (editingId === null || !formEl) return;
+    const el = formEl;
+    setTimeout(() => el.scrollIntoView({ block: "nearest", behavior: "smooth" }), 180);
+  });
 
   async function load(id) {
     loading = true;
@@ -129,7 +137,7 @@
     {#if loadError}<p class="form-error">{loadError}</p>{/if}
 
     {#if editingId !== null}
-      <form class="editor" transition:slide={{ duration: 160 }} onsubmit={(event) => { event.preventDefault(); save(); }}>
+      <form class="editor" bind:this={formEl} transition:slide={{ duration: 160 }} onsubmit={(event) => { event.preventDefault(); save(); }}>
         <label class="field">
           <span>Nazwa</span>
           <input type="text" maxlength="120" bind:value={form.name} placeholder="np. Konsultacja" />

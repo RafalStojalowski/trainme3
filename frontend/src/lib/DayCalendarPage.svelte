@@ -4,7 +4,7 @@
   import { capitalize, timeOf } from "./venue.js";
 
   // Kalendarz dnia dla rezerwacji na godziny: kolumna na każdy zasób (stolik / stanowisko / specjalista).
-  let { onBack, venue } = $props();
+  let { onBack, venue, onOpenLocations } = $props();
 
   const HOUR_HEIGHT = 56; // px na godzinę
   const DEFAULT_START_HOUR = 8;
@@ -13,6 +13,8 @@
 
   let bookings = $state([]);
   let resources = $state([]);
+  // Wszystkie lokale - także te bez stanowisk, żeby było widać, czego brakuje do kalendarza.
+  let locationList = $state([]);
   let loading = $state(true);
   let loadError = $state("");
 
@@ -25,14 +27,17 @@
 
   async function load() {
     try {
-      const [bookingsRes, resourcesRes] = await Promise.all([
+      const [bookingsRes, resourcesRes, locationsRes] = await Promise.all([
         fetch(`${API_BASE}/api/bookings`, { credentials: "include" }),
         fetch(`${API_BASE}/api/resources`, { credentials: "include" }),
+        fetch(`${API_BASE}/api/locations`, { credentials: "include" }),
       ]);
       if (!bookingsRes.ok || !resourcesRes.ok) throw new Error("load failed");
       bookings = await bookingsRes.json();
       resources = await resourcesRes.json();
-      locationId = resources[0]?.location_id ?? null;
+      if (locationsRes.ok) locationList = (await locationsRes.json()).map((l) => ({ id: l.id, name: l.name }));
+      // Startowo lokal, który ma już stanowiska; inaczej pierwszy z listy.
+      locationId = resources[0]?.location_id ?? locationList[0]?.id ?? null;
       loadError = "";
     } catch {
       loadError = "Nie udało się wczytać kalendarza. Spróbuj odświeżyć stronę.";
@@ -44,8 +49,11 @@
   load();
 
   let locations = $derived(
-    [...new Map(resources.map((r) => [r.location_id, { id: r.location_id, name: r.location_name }])).values()],
+    locationList.length
+      ? locationList
+      : [...new Map(resources.map((r) => [r.location_id, { id: r.location_id, name: r.location_name }])).values()],
   );
+  let currentLocation = $derived(locations.find((l) => l.id === locationId) ?? null);
   let columns = $derived(resources.filter((r) => r.location_id === locationId));
   let dayBookings = $derived(
     bookings.filter((b) => b.location_id === locationId && b.check_in === day),
@@ -95,8 +103,15 @@
     <p class="muted">Ładowanie...</p>
   {:else if loadError}
     <div class="form-error">{loadError}</div>
-  {:else if resources.length === 0}
-    <div class="empty">Dodaj lokal i {venue.resource_plural} na stronie lokalizacji - wtedy pojawi się tu kalendarz.</div>
+  {:else if locations.length === 0}
+    <div class="empty">
+      <p>Dodaj lokal na stronie lokalizacji - wtedy pojawi się tu kalendarz.</p>
+      {#if onOpenLocations}
+        <button type="button" class="btn-secondary" onclick={onOpenLocations}>
+          <i class="fa-solid fa-location-dot"></i> Przejdź do lokalizacji
+        </button>
+      {/if}
+    </div>
   {:else}
     <div class="toolbar">
       <div class="day-nav">
@@ -119,6 +134,19 @@
       {/if}
     </div>
 
+    {#if columns.length === 0}
+    <div class="empty">
+      <p>
+        Lokal „{currentLocation?.name}” nie ma jeszcze pozycji: {venue.resource_plural}. Kalendarz ma osobną kolumnę
+        dla każdej z nich - dodaj pierwszą w szczegółach lokalu.
+      </p>
+      {#if onOpenLocations}
+        <button type="button" class="btn-secondary" onclick={onOpenLocations}>
+          <i class="fa-solid fa-plus"></i> Dodaj: {venue.resource_singular}
+        </button>
+      {/if}
+    </div>
+    {:else}
     <div class="timeline" style={`--cols:${columns.length}`}>
       <div class="corner"></div>
       {#each columns as column (column.id)}
@@ -152,6 +180,8 @@
         </div>
       {/each}
     </div>
+
+    {/if}
 
     {#if selected}
       <div class="details">
@@ -364,6 +394,10 @@
   }
 
   .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
     padding: 48px 20px;
     text-align: center;
     color: var(--text-500);

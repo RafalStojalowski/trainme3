@@ -288,6 +288,10 @@ def create_location(
     db.flush()
     if not workspace.use_rooms:
         ensure_whole_location_resources(db, current_user.id)
+    venue_type = VENUE_TYPES_BY_KEY[workspace.venue_type]
+    if venue_type.uses_services:
+        # Punkt usługowy / gabinet bez stanowiska nie ma kalendarza ani wolnych terminów - zaczynamy od jednego.
+        db.add(Resource(location_id=location.id, name=f"{venue_type.resource_label[0].capitalize()} 1", capacity=1, price=0))
     db.commit()
     db.refresh(location)
     return location

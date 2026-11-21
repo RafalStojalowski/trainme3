@@ -1375,6 +1375,11 @@
     flex-direction: column;
     gap: 20px;
     min-width: 0;
+    /* Szczegóły, usługi i formularze bywają wyższe niż widok - przewijamy kolumnę zamiast ją ucinać. */
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 6px;
+    scrollbar-gutter: stable;
   }
 
   .detail-card {
