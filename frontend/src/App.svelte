@@ -126,6 +126,29 @@
     }
   }
 
+  // Pierwsza wizyta: od zatwierdzenia pierwszej konfiguracji do następnego logowania witamy bez "z powrotem".
+  // sessionStorage, żeby odświeżenie strony nie zmieniało powitania.
+  const FIRST_VISIT_KEY = "first-visit-user";
+  let firstVisit = $state(false);
+
+  function setFirstVisit(userId) {
+    firstVisit = userId !== null;
+    try {
+      if (firstVisit) sessionStorage.setItem(FIRST_VISIT_KEY, String(userId));
+      else sessionStorage.removeItem(FIRST_VISIT_KEY);
+    } catch {
+      // Brak dostępu do sessionStorage - powitanie działa do odświeżenia strony.
+    }
+  }
+
+  function restoreFirstVisit(userId) {
+    try {
+      firstVisit = sessionStorage.getItem(FIRST_VISIT_KEY) === String(userId);
+    } catch {
+      firstVisit = false;
+    }
+  }
+
   async function loadSession() {
     try {
       const res = await fetch(`${API_BASE}/api/auth/me`, { credentials: "include" });
@@ -133,6 +156,7 @@
         const sessionUser = await res.json();
         // Administrator systemu nie ma własnego systemu do skonfigurowania.
         if (sessionUser.role !== "system_admin") await loadWorkspace();
+        restoreFirstVisit(sessionUser.id);
         user = sessionUser;
       } else if (res.status === 401) {
         // Konta pokazowe mają osobne sesje - zwykłe /api/auth/me ich nie rozpoznaje.
@@ -208,6 +232,7 @@
   // wraca z menu konta.
   async function handleLoggedIn(loggedInUser) {
     sessionExpired = false;
+    setFirstVisit(null);
     // Konto pokazowe nie ma konfiguracji systemu - od razu przechodzi do swojego środowiska (/demo).
     const prepare = ["demo", "system_admin"].includes(loggedInUser.role) ? async () => {} : loadWorkspace;
 
@@ -251,6 +276,8 @@
   );
 
   function enterSystem(savedWorkspace) {
+    // Przed podmianą workspace: konto dopiero teraz kończy pierwszą konfigurację.
+    if (needsConfiguration) setFirstVisit(user.id);
     workspace = savedWorkspace;
     navigate("dashboard");
   }
@@ -661,7 +688,7 @@
     {:else if user}
       <div class="dashboard">
         <div class="dashboard-header">
-          <h1>Witaj z powrotem, <span class="highlight">{displayName(user).split(" ")[0]}</span></h1>
+          <h1>{firstVisit ? "Witaj" : "Witaj z powrotem"}, <span class="highlight">{displayName(user).split(" ")[0]}</span></h1>
           <p>{dashboardSubtitle}</p>
         </div>
 
