@@ -1,6 +1,7 @@
 <script>
   import { fly } from "svelte/transition";
   import { API_BASE } from "./api.js";
+  import { passwordRules } from "./password.js";
 
   let { onLoggedIn, leaving = false, theme = "light", onToggleTheme } = $props();
 
@@ -11,6 +12,9 @@
   let confirmPassword = $state("");
   let submitting = $state(false);
   let error = $state("");
+
+  let rules = $derived(passwordRules(password, { email, fullName }));
+  let passwordStrong = $derived(rules.every((rule) => rule.ok));
 
   function toggleMode() {
     mode = mode === "login" ? "register" : "login";
@@ -49,6 +53,11 @@
     event.preventDefault();
     error = "";
 
+    if (!passwordStrong) {
+      error = "Hasło jest za słabe. Spełnij wszystkie wymagania pod polem hasła.";
+      return;
+    }
+
     if (password !== confirmPassword) {
       error = "Hasła nie są takie same.";
       return;
@@ -68,7 +77,7 @@
           registerRes.status === 409
             ? "Konto z tym adresem e-mail już istnieje."
             : registerRes.status === 422
-              ? "Sprawdź, czy e-mail i hasło (min. 8 znaków) są poprawne."
+              ? "Sprawdź, czy adres e-mail jest poprawny, a hasło ma najwyżej 128 znaków."
               : "Nie udało się utworzyć konta. Spróbuj ponownie.";
         return;
       }
@@ -328,9 +337,17 @@
                 type="password"
                 bind:value={password}
                 required
-                minlength="8"
                 autocomplete="new-password"
+                aria-describedby="register-password-rules"
               />
+              <ul class="password-rules" id="register-password-rules">
+                {#each rules as rule (rule.key)}
+                  <li class:ok={rule.ok}>
+                    <i class="{rule.ok ? 'fa-solid fa-circle-check' : 'fa-regular fa-circle'}" aria-hidden="true"></i>
+                    {rule.label}<span class="sr-only">{rule.ok ? " - spełnione" : " - niespełnione"}</span>
+                  </li>
+                {/each}
+              </ul>
             </div>
             <div class="form-field">
               <label for="register-confirm-password">Powtórz hasło</label>
@@ -340,7 +357,6 @@
                 type="password"
                 bind:value={confirmPassword}
                 required
-                minlength="8"
                 autocomplete="new-password"
               />
             </div>
@@ -601,6 +617,38 @@
     border-radius: 10px;
     font-size: 16px;
     transition: border-color 0.2s ease, box-shadow 0.25s ease;
+  }
+
+  .password-rules {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    display: grid;
+    gap: 5px;
+    font-size: 13px;
+    color: var(--text-500);
+  }
+
+  .password-rules i {
+    width: 16px;
+    margin-right: 4px;
+  }
+
+  .password-rules li.ok {
+    color: var(--text-800);
+  }
+
+  .password-rules li.ok i {
+    color: var(--pink);
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .field-input:focus {
