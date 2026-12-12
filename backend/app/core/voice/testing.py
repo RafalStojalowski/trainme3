@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session as DbSession
 from app.config import settings
 from app.core.errors import ExternalServiceError, ServiceUnavailableError
 from app.core.voice import booking
-from app.core.voice.prompt import booking_enabled, booking_unit, build_instructions, call_intro_for, opening_line
+from app.core.voice.greeting import clean_reply
+from app.core.voice.prompt import booking_enabled, booking_unit, build_instructions, call_intro_for, follow_up_for
 from app.models import Assistant
 from app.schemas import TestInfoOut
 
@@ -41,8 +42,10 @@ def _require_confirmed_name(history: list[tuple[str, str]], guest_name: str) -> 
 
 def test_info(db: DbSession, assistant: Assistant) -> TestInfoOut:
     """Powitanie i instrukcje, z którymi asystent zaczyna rozmowę testową."""
+    intro = call_intro_for(db, assistant)
     return TestInfoOut(
-        greeting=opening_line(assistant, call_intro_for(db, assistant)),
+        intro=intro,
+        greeting=follow_up_for(intro),
         instructions=build_instructions(assistant),
     )
 
@@ -81,7 +84,7 @@ def run_chat(db: DbSession, assistant: Assistant, history: list[tuple[str, str]]
         )
 
     def create_reservation(room_id: int, guest_name: str, check_in: str, check_out: str) -> dict:
-        """Tworzy rezerwację pokoju. Wywołaj dopiero po wyraźnym potwierdzeniu szczegółów przez rozmówcę.
+        """Tworzy rezerwację pokoju. Wywołaj od razu, gdy rozmówca na końcu rozmowy zgodzi się na rezerwację.
 
         Args:
             room_id: Identyfikator pokoju z wyniku check_availability.
@@ -154,7 +157,7 @@ def run_chat(db: DbSession, assistant: Assistant, history: list[tuple[str, str]]
     def create_booking(
         resource_id: int, date: str, time: str, guest_name: str, party_size: int = 0, service_id: int = 0
     ) -> dict:
-        """Tworzy rezerwację na godzinę. Wywołaj dopiero po wyraźnym potwierdzeniu szczegółów przez rozmówcę.
+        """Tworzy rezerwację na godzinę. Wywołaj od razu, gdy rozmówca na końcu rozmowy zgodzi się na rezerwację.
 
         Args:
             resource_id: Identyfikator z wyniku find_free_times.
@@ -198,6 +201,7 @@ def run_chat(db: DbSession, assistant: Assistant, history: list[tuple[str, str]]
             tools = [find_free_times, create_booking, *tools]
 
     reply, llm_ms = generate_reply(history, build_instructions(assistant), tools)
+    reply = clean_reply(reply)
     return {
         "reply": reply,
         "llm_ms": llm_ms,

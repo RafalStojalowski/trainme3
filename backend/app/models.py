@@ -299,7 +299,8 @@ class Assistant(Base):
     # Zawsze „Wojciech” - identyfikator głosu w Fish Audio bierzemy z settings.assistant_voice_id (voice_id nieużywane).
     voice: Mapped[str] = mapped_column(String(255), nullable=False)
     voice_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # Pierwsze zdanie wypowiadane po odebraniu połączenia; puste = domyślne powitanie.
+    # Nieużywane w panelu: powitanie ustawia się tylko w users.call_intro. Starsza treść jest dołączana do niego
+    # (core/voice/prompt.py: call_intro_for) i czyszczona przy zapisie początku rozmowy.
     greeting: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
     # Numer w formacie E.164, pod którym asystent odbiera połączenia.
     phone_number: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
@@ -474,6 +475,7 @@ class DemoAssistant(Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     voice: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Całe powitanie konta demo (w systemie: users.call_intro).
     greeting: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
     traits: Mapped[str] = mapped_column(String(2000), nullable=False, server_default="")
 

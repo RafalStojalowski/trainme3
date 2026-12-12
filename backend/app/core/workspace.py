@@ -22,6 +22,7 @@ from app.core.modules import (
 from app.core.roles import MANAGER_ROLES
 from app.core.usage import ensure_client_usage
 from app.core.venue_types import ACCOMMODATION, CLINIC, VENUE_TYPES, VENUE_TYPES_BY_KEY
+from app.core.voice.intro_check import ensure_intro_allows_recording
 from app.models import AccountModule, ClientUsage, User
 from app.schemas import (
     MAX_ASSISTANTS,
@@ -117,6 +118,9 @@ def update_workspace(db: DbSession, user: User, payload: WorkspaceUpdate):
         raise InvalidInputError("Karta pacjenta jest dostępna tylko dla gabinetów.")
     if payload.patient_cards and not payload.reservations:
         raise InvalidInputError("Karta pacjenta wymaga modułu kalendarza i rezerwacji.")
+    # Domyślne powitanie samo dostosowuje się do nagrywania, własny tekst właściciela - nie.
+    if payload.record_calls and not previous.record_calls and user.call_intro:
+        ensure_intro_allows_recording(user.call_intro)
 
     save_module(
         db,

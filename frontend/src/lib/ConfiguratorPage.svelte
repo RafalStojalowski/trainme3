@@ -196,7 +196,7 @@
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         saveError =
-          (res.status === 422 || res.status === 409) && typeof body?.detail === "string"
+          [409, 422, 503].includes(res.status) && typeof body?.detail === "string"
             ? body.detail
             : "Nie udało się zapisać konfiguracji. Spróbuj ponownie.";
         return;
@@ -1645,6 +1645,8 @@
   }
 
   .btn-launch {
+    flex-shrink: 0;
+    white-space: nowrap;
     background: linear-gradient(90deg, #ff52a2, #b44dff);
     color: #fff;
     box-shadow: 0 12px 28px -14px rgba(255, 82, 162, 0.9);

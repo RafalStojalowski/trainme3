@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, tick } from "svelte";
   import { API_BASE } from "../api.js";
+  import { isInterruption, splitHeard, withoutEcho } from "../bargeIn.js";
 
   // Test rozmowy w wersji pokazowej - to samo zachowanie co strona testowa w systemie (AssistantTestPage):
   // mowę rozpoznaje przeglądarka, odpowiada model, głos generuje Fish Audio. Rozmowa zapisuje się w historii.
@@ -9,7 +10,9 @@
   const SpeechRecognitionApi = window.SpeechRecognition || window.webkitSpeechRecognition;
   const speechSupported = Boolean(SpeechRecognitionApi);
 
-  // Wiadomość: { role, text, llmMs?, ttsMs?, toolCalls? }
+  // Wiadomość: { role, text, unheard?, intro?, llmMs?, ttsMs?, toolCalls? }
+  // unheard = część wypowiedzi asystenta, której rozmówca nie usłyszał, bo mu przerwał.
+  // intro = wstęp z informacją o asystencie i nagrywaniu - jego nie można przerwać.
   let messages = $state([]);
   let callId = $state(null);
   let remaining = $state(null);
@@ -17,6 +20,7 @@
   let draft = $state("");
   let interim = $state("");
   let phase = $state("idle"); // "idle" | "thinking" | "speaking"
+  let introPlaying = $state(false);
   let handsFree = $state(false);
   let listening = $state(false);
   let speakEnabled = $state(true);
@@ -29,6 +33,10 @@
   let greetingSpoken = false;
   let stopRecognition = null;
   let stopPlayback = null;
+  // Trwająca wypowiedź asystenta: { index, live, text, audio, cancelled }.
+  let speech = null;
+  // Trwające nasłuchiwanie: { spoken, heard } - spoken to wypowiedź asystenta, której echo może słyszeć mikrofon.
+  let hearing = null;
 
   let busy = $derived(phase !== "idle");
   let limitReached = $derived(remaining === 0 && callId === null);
@@ -70,7 +78,11 @@
       const info = await res.json();
       if (myEpoch !== epoch) return;
       remaining = info.remaining_calls;
-      messages = [{ role: "assistant", text: info.greeting }];
+      messages = [
+        { role: "assistant", text: info.intro, intro: true },
+        // Pytanie po wstępie - puste, gdy wstęp sam kończy się pytaniem.
+        { role: "assistant", text: info.greeting },
+      ].filter((message) => message.text);
     } catch (e) {
       if (myEpoch === epoch) error = e.message;
     } finally {
@@ -83,6 +95,8 @@
   function stopAll() {
     epoch++;
     handsFree = false;
+    speech = null;
+    introPlaying = false;
     stopListening();
     stopAudio();
     phase = "idle";
@@ -94,10 +108,11 @@
     if (stopPlayback) stopPlayback();
   }
 
-  function playBlob(blob) {
+  function playBlob(blob, run) {
     return new Promise((resolve) => {
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      run.audio = audio;
       const finish = () => {
         audio.pause();
         URL.revokeObjectURL(url);
@@ -114,12 +129,19 @@
     });
   }
 
-  async function speak(index) {
+  // live = wypowiedź w trakcie rozmowy; przerwana zostaje w historii tylko do miejsca, które rozmówca usłyszał.
+  async function speak(index, live = true) {
     const text = messages[index]?.text;
     if (!text) return;
     stopAudio();
     const myEpoch = epoch;
+    const run = { index, live, text, audio: null, cancelled: false };
+    speech = run;
     phase = "speaking";
+    introPlaying = live && Boolean(messages[index].intro);
+    // Mikrofon słucha także teraz (poza wstępem), żeby rozmówca mógł przerwać.
+    if (hearing) stopListening();
+    else if (handsFree) startListening();
     try {
       const started = performance.now();
       const res = await fetch(`${API_BASE}/api/demo/test/speech`, {
@@ -130,24 +152,48 @@
       });
       if (!res.ok) throw new Error(errorText(res.status));
       const blob = await res.blob();
-      if (myEpoch !== epoch) return;
+      if (myEpoch !== epoch || run.cancelled) return;
       messages[index].ttsMs = Math.round(performance.now() - started);
-      await playBlob(blob);
+      await playBlob(blob, run);
     } catch (e) {
-      if (myEpoch === epoch) {
+      if (myEpoch === epoch && !run.cancelled) {
         error = e.message;
         handsFree = false;
+        stopListening();
       }
     } finally {
-      if (myEpoch === epoch) phase = "idle";
+      if (speech === run) {
+        speech = null;
+        introPlaying = false;
+        phase = "idle";
+        // Mikrofon złapał echo asystenta - zaczynamy słuchać od nowa. Inaczej słuchamy dalej bez przerwy.
+        if (hearing?.heard) stopListening();
+        else if (hearing) hearing.spoken = "";
+      }
     }
+  }
+
+  /** Rozmówca przerywa: asystent milknie, a w historii zostaje tylko to, co zdążył powiedzieć. */
+  function interruptSpeech() {
+    const run = speech;
+    if (!run) return;
+    run.cancelled = true;
+    speech = null;
+    if (run.live) {
+      const { heard, unheard } = splitHeard(run.text, run.audio);
+      messages[run.index].text = heard;
+      messages[run.index].unheard = unheard;
+    }
+    stopAudio();
+    phase = "idle";
   }
 
   // ---- Rozmowa z modelem ----
 
   async function sendUser(raw) {
     const text = raw.trim().slice(0, 2000);
-    if (!text || busy || ended || limitReached) return;
+    if (!text || phase === "thinking" || introPlaying || ended || limitReached) return;
+    interruptSpeech();
     stopListening();
     error = "";
     messages.push({ role: "user", text });
@@ -197,6 +243,7 @@
   }
 
   function sendDraft() {
+    if (phase === "thinking" || introPlaying) return;
     const text = draft;
     draft = "";
     sendUser(text);
@@ -209,7 +256,7 @@
   }
 
   function startListening() {
-    if (!speechSupported || listening || phase !== "idle" || ended || limitReached) return;
+    if (!speechSupported || hearing || phase === "thinking" || introPlaying || ended || limitReached) return;
 
     const recognition = new SpeechRecognitionApi();
     recognition.lang = "pl-PL";
@@ -218,6 +265,8 @@
 
     let finalText = "";
     let discarded = false;
+    const session = { spoken: speech?.text ?? "", heard: "" };
+    hearing = session;
     stopRecognition = () => {
       discarded = true;
       recognition.abort();
@@ -234,7 +283,12 @@
         if (result.isFinal) finalText += result[0].transcript;
         else partial += result[0].transcript;
       }
-      interim = finalText + partial;
+      session.heard = finalText + partial;
+      if (speech) {
+        if (discarded || !isInterruption(session.heard, session.spoken)) return;
+        interruptSpeech();
+      }
+      interim = withoutEcho(session.heard, session.spoken);
     };
     recognition.onerror = (event) => {
       if (event.error === "no-speech" || event.error === "aborted") return;
@@ -245,18 +299,22 @@
           : "Nie udało się rozpoznać mowy. Spróbuj ponownie albo wpisz wiadomość.";
     };
     recognition.onend = () => {
+      if (hearing !== session) return;
       listening = false;
       interim = "";
       stopRecognition = null;
-      if (discarded) return;
-      if (finalText.trim()) sendUser(finalText);
-      else if (handsFree && phase === "idle") startListening();
+      hearing = null;
+      // Dopóki asystent mówi, nieprzerwany, w finalText jest tylko jego echo.
+      const text = discarded || speech ? "" : withoutEcho(finalText, session.spoken);
+      if (text) sendUser(text);
+      else if (handsFree) startListening();
     };
 
     try {
       recognition.start();
     } catch {
       stopRecognition = null;
+      hearing = null;
     }
   }
 
@@ -269,17 +327,26 @@
     if (!speechSupported) return;
     handsFree = true;
     error = "";
-    if (phase !== "idle") return;
+    if (phase !== "idle") {
+      startListening();
+      return;
+    }
     // Prawdziwa rozmowa zaczyna się od powitania asystenta.
-    if (!greetingSpoken && speakEnabled && messages.length === 1 && messages[0].role === "assistant") {
+    if (!greetingSpoken && speakEnabled && messages.length > 0 && messages.every((m) => m.role === "assistant")) {
       greetingSpoken = true;
-      await speak(0);
+      const myEpoch = epoch;
+      const openingLength = messages.length;
+      for (let i = 0; i < openingLength; i++) {
+        await speak(i);
+        // Rozmówca przerwał, wyłączył mikrofon albo zaczął od nowa.
+        if (myEpoch !== epoch || !handsFree || messages[i].unheard) return;
+      }
     }
     if (handsFree) startListening();
   }
 
   function replay(index) {
-    if (phase === "idle") speak(index);
+    if (phase === "idle") speak(index, false);
   }
 
   function formatArgs(args) {
@@ -296,7 +363,7 @@
     <div>
       <h2><i class="fa-solid fa-comments"></i> Przetestuj rozmowę</h2>
       <p class="muted small">
-        Porozmawiaj z asystentem głosem albo pisząc. Rezerwacje przyjęte w rozmowie trafiają od razu do kalendarza.
+        Porozmawiaj z asystentem głosem albo pisząc. Po wstępie możesz mu przerwać w pół zdania - najlepiej w słuchawkach. Rezerwacje przyjęte w rozmowie trafiają od razu do kalendarza.
         {#if remaining !== null}Pozostało rozmów: {remaining}.{/if}
       </p>
     </div>
@@ -319,7 +386,8 @@
     {#each messages as message, index}
       <div class="bubble-row {message.role}">
         <div class="bubble">
-          {#if message.text}{message.text}{:else}<em class="muted">(bez wypowiedzi)</em>{/if}
+          {#if message.text}{message.text}{:else if !message.unheard}<em class="muted">(bez wypowiedzi)</em>{/if}
+          {#if message.unheard}<span class="unheard" title="Rozmówca przerwał - tego już nie usłyszał">{message.unheard}</span>{/if}
           {#each message.toolCalls ?? [] as call}
             <details class="tool-call">
               <summary>
@@ -381,7 +449,7 @@
       disabled={ended || loading || limitReached}
       onkeydown={(e) => e.key === "Enter" && sendDraft()}
     />
-    <button class="btn-send" onclick={sendDraft} disabled={busy || ended || loading || limitReached || !draft.trim()}>
+    <button class="btn-send" onclick={sendDraft} disabled={phase === "thinking" || introPlaying || ended || loading || limitReached || !draft.trim()}>
       Wyślij
     </button>
   </div>
@@ -463,6 +531,11 @@
   .bubble.interim {
     opacity: 0.6;
     font-style: italic;
+  }
+
+  .unheard {
+    opacity: 0.45;
+    text-decoration: line-through;
   }
 
   .bubble-meta {

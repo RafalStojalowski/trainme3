@@ -71,6 +71,7 @@ Klient sam składa swój system na stronie `/configurator` (`GET/PUT /api/worksp
 - **Gabinety**: nagrywanie rozmów domyślnie wyłączone (ustawienie w module asystenta), domyślny wstęp nie zapowiada nagrania, a asystent dostaje zasady medyczne (bez dopytywania o objawy, 112 w nagłych przypadkach).
 
 - **Specjaliści** (`app/core/specialists.py`, `GET/POST /api/specialists`, `PUT /api/specialists/{id}`): jedna osoba może przyjmować w kilku lokalizacjach. Każde przypisanie to osobny zasób (`resources`) z godzinami pracy (`working_hours`), a zasoby tej samej osoby łączy `specialist_id`. Godziny pracy w różnych lokalizacjach nie mogą się nakładać, a wizyty osoby blokują się nawzajem niezależnie od lokalizacji (`Booking.overlapping`).
+- **Powitanie asystenta**: tekst ustawia właściciel w jednym miejscu (początek rozmowy), a odtwarza go system, nie model. Model ma zakaz ponownego witania się (`_greeting_rules` w `app/core/voice/prompt.py`), a powitanie z początku jego odpowiedzi wycina `app/core/voice/greeting.py` - tak samo w rozmowie telefonicznej i testowej. Zmieniony początek rozmowy sprawdza przed zapisem Gemini (`app/core/voice/intro_check.py`): musi informować, że rozmówca rozmawia z wirtualnym asystentem, a przy włączonym nagrywaniu także o nagrywaniu. Bez tych informacji zapis kończy się 422, a bez `GOOGLE_API_KEY` lub przy awarii Gemini - 503 (tekst domyślny zapisuje się zawsze). Tak samo sprawdzany jest zapisany własny tekst przy włączaniu nagrywania w konfiguratorze (`PUT /api/workspace`).
 - **Karta pacjenta** (moduł `patient_cards`, `app/core/patient_cards.py`): tylko gabinety, domyślnie wyłączona, wymaga kalendarza i rezerwacji. Dotyczy wizyt umówionych przez asystenta w rozmowie - przycisk jest w raporcie (`/reports`), dokument na `/reports/patient-card?booking=ID`. Termin, usługa i specjalista pochodzą zawsze z rezerwacji; dane pacjenta startują z rezerwacji, a po edycji zapisują się w `patient_cards` (`GET/PUT /api/patient-cards/{booking_id}`, PDF: `/pdf`). Szablon PDF to `app/core/patient_card_pdf.py`, podgląd - `frontend/src/lib/PatientCardPage.svelte`.
 
 ### Administrator systemu
@@ -94,6 +95,7 @@ Izolowane środowisko dla potencjalnych klientów: jeden wirtualny asystent (kon
 - **Konta** zakłada tylko administrator systemu (panel `/system/demo`, `POST /api/system/demo-accounts`; podgląd konta: `GET /api/system/demo-accounts/{id}`). Hasło generuje przeglądarka administratora - backend zapisuje wyłącznie skrót i nigdy go nie zwraca; dane logowania administrator przekazuje sam.
 - **Logowanie** tym samym formularzem (`/api/auth/login`): gdy e-maila nie ma wśród użytkowników, sprawdzane są konta pokazowe. Sesja demo trafia do `demo_sessions` - zwykłe API zwraca dla niej 401, a API demo nie przyjmuje zwykłych sesji.
 - **Test rozmowy** na stronie `/demo` (`app/core/demo_voice.py`, `/api/demo/test/*`) działa jak test w systemie: mowa rozpoznawana w przeglądarce, odpowiedzi Gemini, głos Fish Audio. Asystent zna tylko dane demo i przyjmuje prawdziwe rezerwacje całego lokalu do kalendarza demo (od razu potwierdzone, oznaczone jako „asystent”). Dostępność sprawdza na żywo przy każdym pytaniu i ponownie przy zapisie (jedno polecenie SQL); gdy w terminie nie ma miejsc, proponuje do 3 najbliższych wolnych terminów o tej samej długości pobytu (przesunięcie do 7 dni); za dużej grupy nie przyjmie w żadnym terminie. Głos „Wojciech” to identyfikator modelu z `DEMO_VOICE_ID` w `backend/.env` (puste = głos domyślny). Limit: 50 rozmów na konto.
+- **Powitanie** w demo działa jak w systemie: jeden tekst (`demo_assistants.greeting`), sprawdzany przez Gemini przy zmianie (bez wymogu nagrywania, bo demo nie nagrywa) i nie do przerwania; pytanie „W czym mogę pomóc?” dochodzi samo.
 - **Historia rozmów** (`/demo/calls`, `/api/demo/calls`, `/api/demo/calls/stats`): każda rozmowa testowa zapisuje się w `demo_calls` przy każdej wymianie zdań - z wynikiem (rezerwacja / przekierowanie / informacja) i czasem trwania.
 - **Czas życia: 7 dni.** Wygasłe konto nie może się zalogować i jest usuwane razem z danymi (przy starcie API i przy otwarciu listy kont w panelu).
 
@@ -101,6 +103,8 @@ Izolowane środowisko dla potencjalnych klientów: jeden wirtualny asystent (kon
 
 Strona `/calls_summary` (`/api/calls`) pokazuje rozmowy asystentów: transkrypcję, nagranie i rezerwacje z rozmowy.
 
+- Asystent nie podsumowuje ustaleń w trakcie rozmowy. Od razu potwierdza tylko imię i nazwisko (wypowiada je w zdaniu, bez literowania), a o zgodę na rezerwację pyta raz, na końcu (`confirmation_rules` w `app/core/voice/prompt.py`, wspólne z demo). Rezerwacji z nazwiskiem, którego rozmówca nie usłyszał, kod nie przyjmie (`name_was_confirmed`).
+- Asystent mówi krótko (`CONVERSATION_STYLE` w `app/core/voice/prompt.py`), a rozmówca może mu przerwać w każdej chwili poza wstępem (informacja o asystencie i nagrywaniu, `_say_opening`). W telefonie steruje tym `TURN_HANDLING` w `app/voice/agent.py` (wykrywanie lokalne, bez wysyłania dźwięku do LiveKit), w teście i w demo - `frontend/src/lib/bargeIn.js`, które odróżnia rozmówcę od echa asystenta. W historii zostaje tylko część wypowiedzi, którą rozmówca usłyszał.
 - Rezerwacja przyjęta przez asystenta ma `bookings.status = "pending"` i `call_id` rozmowy. Termin jest zablokowany od razu, ale właściciel musi ją potwierdzić (`POST /api/bookings/{id}/confirm`, z możliwością poprawienia danych) albo odrzucić (`DELETE /api/bookings/{id}`).
 - Nagrania zapisuje worker głosowy lokalnie do `backend/recordings/call_<id>.ogg` (katalog z `RECORDINGS_DIR`), bez wysyłania do chmury LiveKit. API i worker muszą widzieć ten sam dysk.
 
@@ -113,7 +117,7 @@ Strona `/reports` (`/api/reports`, `app/core/call_reports.py`) jest dostępna w 
 
 ### Początek rozmowy i statystyki asystentów
 
-- **Początek rozmowy** (`/api/call-settings`, zakładka na `/assistants`): wspólny tekst, od którego zaczyna każdy asystent konta - domyślnie informuje, że to wirtualny asystent i że rozmowa jest nagrywana. Za nim idzie własne powitanie asystenta (domyślnie „W czym mogę pomóc?”). Tu też ustawia się numer przekierowania do człowieka (`users.handoff_number`).
+- **Początek rozmowy** (`/api/call-settings`, zakładka na `/assistants`): wspólny tekst, od którego zaczyna każdy asystent konta - domyślnie informuje, że to wirtualny asystent i że rozmowa jest nagrywana. To jedyne powitanie w panelu; jeśli nie kończy się pytaniem, system dodaje „W czym mogę pomóc?” (`follow_up_for`). Dawne `assistants.greeting` jest dołączane do tego tekstu i znika przy pierwszym zapisie. Tu też ustawia się numer przekierowania do człowieka (`users.handoff_number`).
 - **Kontekst** (`/api/assistant-context`, zakładka na `/assistants`): kartka z wiedzą wspólną dla wszystkich asystentów konta - sekcje z tekstem, sekcje z polami nazwa-wartość oraz sekcja z obiektami i pokojami z bazy. Dokument (JSON w `users.assistant_context`, schemat `ContextDocument`) trafia do promptu w `app/core/voice/prompt.py`; puste pola i sekcje są pomijane. Edycja obiektów i pokoi na kartce zapisuje się zwykłymi endpointami `/api/locations` i `/api/resources`.
 - **Wynik rozmowy** (`calls.outcome`): `booked` (przyjęta rezerwacja), `handoff` (asystent użył `request_human`), `info` (pytania bez rezerwacji), `failed` + `failure_reason`. Ustala go worker głosowy po rozmowie (`booking.decide_outcome`); rozmowy odrzucone (asystent wyłączony, limit minut) są zapisywane od razu jako nieudane.
 - **Statystyki** (`GET /api/calls/stats?days=&tz_offset=`): wyniki, godziny szczytu, najczęstsze tematy pytań i powody niepowodzeń. Tematy rozpoznawane są słowami kluczowymi w wypowiedziach rozmówcy (`app/core/call_stats.py`, lista `TOPICS`).
@@ -143,7 +147,7 @@ Asystenta rozpoznajemy po numerze, na który zadzwonił gość (`assistants.phon
 
 Asystent jest jeden na konto i odbiera wiele rozmów naraz. Liczba asystentów wybrana w konfiguratorze wyznacza tylko pulę minut (1 asystent = 500 min). Głos to zawsze „Wojciech” - identyfikator modelu z `DEMO_VOICE_ID` w `backend/.env` (puste = `FISH_AUDIO_DEFAULT_VOICE_ID` albo głos domyślny), ten sam w systemie i w wersji pokazowej.
 
-- `GET /api/assistant`, `PATCH /api/assistant` - asystent konta (włączony/wyłączony, numer, powitanie, cechy)
+- `GET /api/assistant`, `PATCH /api/assistant` - asystent konta (włączony/wyłączony, numer, cechy)
 - `POST /api/assistant/test-call`, `/api/assistant/test/*` - rozmowa próbna i test bez telefonu
 - `GET /api/integrations` - które integracje mają ustawione klucze
 - `GET /api/calls` - historia rozmów z transkryptami

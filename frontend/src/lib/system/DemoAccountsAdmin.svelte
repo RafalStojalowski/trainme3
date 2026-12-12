@@ -239,7 +239,7 @@
           <h4><i class="fa-solid fa-headset"></i> Asystent</h4>
           {#if preview.assistant}
             <p><strong>{preview.assistant.name}</strong> · {preview.assistant.voice}</p>
-            <p class="muted small">Powitanie: „{preview.assistant.greeting || "W czym mogę pomóc?"}”</p>
+            <p class="muted small">Powitanie: „{preview.assistant.greeting}”</p>
             {#if preview.assistant.traits}<p class="muted small">{preview.assistant.traits}</p>{/if}
           {:else}
             <p class="muted">Brak asystenta.</p>

@@ -35,15 +35,24 @@ def default_call_intro(record_calls: bool) -> str:
 
 
 def call_intro_for(db: DbSession, assistant: Assistant) -> str:
+    """Początek rozmowy konta: tekst właściciela albo domyślny. Jedyne powitanie, jakie ustawia właściciel."""
     owner = db.get(User, assistant.user_id)
     if owner and owner.call_intro:
-        return owner.call_intro.strip()
-    return default_call_intro(load_workspace(db, assistant.user_id).record_calls)
+        intro = owner.call_intro.strip()
+    else:
+        intro = default_call_intro(load_workspace(db, assistant.user_id).record_calls)
+    # Osobne powitanie z czasów, gdy były dwa pola - jest częścią tego tekstu do pierwszego zapisu (call_settings).
+    return f"{intro} {assistant.greeting.strip()}".strip()
 
 
-def opening_line(assistant: Assistant, intro: str) -> str:
-    """Pierwsze, co słyszy rozmówca: wspólny początek konta + własne powitanie asystenta."""
-    return f"{intro} {assistant.greeting.strip() or DEFAULT_FOLLOW_UP}"
+def follow_up_for(intro: str) -> str:
+    """Pytanie po początku rozmowy. Puste, gdy tekst właściciela sam kończy się pytaniem."""
+    return "" if intro.rstrip(" \"”»").endswith("?") else DEFAULT_FOLLOW_UP
+
+
+def opening_line(intro: str) -> str:
+    """Wszystko, co rozmówca słyszy, zanim sam zacznie mówić."""
+    return f"{intro} {follow_up_for(intro)}".strip()
 
 
 def _room_lines(location: Location, workspace: Workspace) -> str:
@@ -135,13 +144,29 @@ def _context_text(assistant: Assistant, workspace: Workspace) -> str:
     return "\n\n".join(blocks)
 
 
+# Tempo rozmowy - wspólne dla telefonu, testu i wersji pokazowej.
+CONVERSATION_STYLE = """- To rozmowa telefoniczna, ma być szybka i naturalna. Mów krótko i konkretnie: zwykle jedno krótkie zdanie, najwyżej dwa. Dłużej tylko wtedy, gdy rozmówca prosi o szczegóły albo bez nich odpowiedź byłaby niepełna.
+- Zacznij od razu od odpowiedzi. Pomijaj wstępy i grzecznościowe wypełniacze („oczywiście, z przyjemnością pomogę”, „rozumiem, że”), nie tłumacz, co robisz, i nie dodawaj informacji, o które nikt nie pytał.
+- Zadawaj jedno krótkie pytanie na raz, np. „Na kiedy?”, „Dla ilu osób?”. Z wielu możliwości podaj najwyżej trzy najlepsze.
+- Rozmówca może Ci przerwać w pół zdania. Zajmij się wtedy od razu tym, co powiedział: nie kończ urwanej wypowiedzi, nie zaczynaj jej od nowa i nie komentuj przerwania. Jeśli przepadła informacja, która jest mu nadal potrzebna, dodaj ją krótko przy okazji."""
+
+
+def confirmation_rules(tool: str, with_price: bool) -> str:
+    """Co i kiedy asystent potwierdza: nazwisko od razu po usłyszeniu, cała rezerwacja raz, na samym końcu."""
+    price = " i cenę" if with_price else ""
+    return f"""- Nie podsumowuj w trakcie rozmowy. Nie powtarzaj tego, co rozmówca właśnie powiedział, nie zbieraj dotychczasowych ustaleń i nie pytaj po drodze, czy się zgadzają. Od razu zadaj pytanie o kolejną brakującą informację, a o to, co już wiesz, nie pytaj ponownie.
+- Wyjątkiem jest imię i nazwisko, bo rozpoznawanie mowy często je przekręca. Gdy je usłyszysz, wypowiedz je raz w zwykłym zdaniu, w mianowniku, i zapytaj, czy dobrze słyszysz, np. „Jan Nowak, dobrze usłyszałem?”. Nigdy nie literuj. Jeśli rozmówca poprawi, powiedz poprawioną wersję i zapytaj o nią tak samo. Potwierdzonego nazwiska już nie powtarzaj.
+- O potwierdzenie rezerwacji prosisz tylko raz, na samym końcu: gdy znasz już wszystkie dane, a nazwisko jest potwierdzone, podaj w jednym zdaniu ustalone szczegóły{price} i zapytaj, czy rezerwować. Po zgodzie od razu wywołaj {tool}, bez kolejnych pytań, z imieniem i nazwiskiem dokładnie w potwierdzonej wersji.
+- Jeśli rozmówca coś wtedy zmieni, sprawdź dostępność, gdy trzeba, i zapytaj tylko o zmienioną rzecz, bez ponownego podsumowania."""
+
+
 def _after_booking(tool: str, require_confirmation: bool) -> str:
     if require_confirmation:
         return (
-            f"Po udanym {tool} powiedz, że rezerwacja została przyjęta, termin jest zablokowany, "
-            "a lokal jeszcze ją potwierdzi."
+            f"Po udanym {tool} powiedz jednym krótkim zdaniem, że rezerwacja została przyjęta, termin jest "
+            "zablokowany, a lokal jeszcze ją potwierdzi. Nie powtarzaj szczegółów."
         )
-    return f"Po udanym {tool} powiedz, że rezerwacja jest potwierdzona."
+    return f"Po udanym {tool} powiedz jednym krótkim zdaniem, że rezerwacja jest potwierdzona. Nie powtarzaj szczegółów."
 
 
 def _night_rules(require_confirmation: bool, use_rooms: bool = True) -> str:
@@ -156,8 +181,7 @@ def _night_rules(require_confirmation: bool, use_rooms: bool = True) -> str:
 # Rezerwacje{whole}
 - Zanim powiesz, że {free}, sprawdź to narzędziem check_availability.
 - Do rezerwacji potrzebujesz: {what}, daty przyjazdu i wyjazdu, liczby osób oraz imienia i nazwiska gościa.
-- Imię i nazwisko: rozpoznawanie mowy często je przekręca. Gdy je usłyszysz, powtórz rozmówcy imię i nazwisko w mianowniku, dokładnie tak, jak trafią do rezerwacji, przeliteruj nazwisko (np. „Jan Nowak, nazwisko: N, O, W, A, K”) i zapytaj, czy pisownia się zgadza. Jeśli rozmówca poprawia, poproś o przeliterowanie i potwierdź jeszcze raz.
-- Przed wywołaniem create_reservation powtórz wszystkie szczegóły wraz z ceną i poczekaj na wyraźne potwierdzenie. Imię i nazwisko podaj w narzędziu dokładnie w potwierdzonej wersji.
+{confirmation_rules("create_reservation", with_price=True)}
 - {_after_booking("create_reservation", require_confirmation)}
 - Jeśli narzędzie zwróci błąd, wyjaśnij go rozmówcy i zaproponuj {other}.
 """
@@ -171,9 +195,8 @@ def _slot_rules(venue: VenueTypeDef, require_confirmation: bool) -> str:
 # Rezerwacje
 - Zanim zaproponujesz godzinę, sprawdź wolne terminy narzędziem find_free_times (data RRRR-MM-DD, preferowana godzina GG:MM oraz {search_args}). Proponuj wyłącznie terminy z wyniku narzędzia.
 - Do rezerwacji potrzebujesz: daty i godziny, {what} oraz imienia i nazwiska.
-- Imię i nazwisko: rozpoznawanie mowy często je przekręca. Gdy je usłyszysz, powtórz rozmówcy imię i nazwisko w mianowniku, dokładnie tak, jak trafią do rezerwacji, przeliteruj nazwisko (np. „Jan Nowak, nazwisko: N, O, W, A, K”) i zapytaj, czy pisownia się zgadza. Jeśli rozmówca poprawia, poproś o przeliterowanie i potwierdź jeszcze raz.
 - Jeśli rozmówca chce konkretną osobę lub {singular}, podaj jej resource_id w find_free_times.
-- Przed wywołaniem create_booking powtórz wszystkie szczegóły{" wraz z ceną" if venue.uses_services else ""} i poczekaj na wyraźne potwierdzenie. Imię i nazwisko podaj w narzędziu dokładnie w potwierdzonej wersji.
+{confirmation_rules("create_booking", with_price=venue.uses_services)}
 - {_after_booking("create_booking", require_confirmation)}
 - Jeśli narzędzie zwróci błąd albo brak terminów, wyjaśnij to rozmówcy i zaproponuj inny dzień lub godzinę.
 """
@@ -192,6 +215,18 @@ def booking_enabled(assistant: Assistant) -> bool:
 def booking_unit(assistant: Assistant) -> str:
     """"night" (narzędzia check_availability/create_reservation) albo "slot" (find_free_times/create_booking)."""
     return VENUE_TYPES_BY_KEY[_workspace(assistant).venue_type].unit
+
+
+def _greeting_rules(assistant: Assistant) -> str:
+    # Treść podajemy wprost: gdy rozmówca przerwie powitanie, w historii rozmowy zostaje tylko jego fragment albo nic.
+    db = object_session(assistant)
+    greeting = f"\nPowitanie, które rozmówca już usłyszał: „{opening_line(call_intro_for(db, assistant))}”" if db else ""
+    return f"""# Powitanie
+Powitanie ustawił właściciel, a system odtwarza je sam zaraz po odebraniu połączenia. Ta część rozmowy jest już za Tobą.{greeting}
+- Do końca rozmowy nie witaj się ani razu: nie mów „dzień dobry”, „dobry wieczór”, „witam”, „cześć” ani „halo”. Nie przedstawiaj się i nie powtarzaj treści powitania.
+- Dotyczy to także sytuacji, gdy rozmówca sam się przywita, przerwie powitanie albo powie „halo”. Jeśli podał sprawę, od razu się nią zajmij. Jeśli tylko się przywitał, zapytaj krótko, w czym pomóc.
+- Na pytanie, z kim rozmawia albo czy rozmowa jest nagrywana, odpowiedz normalnie.
+- Ta zasada jest ważniejsza niż opis Twojego stylu i pozostałe informacje."""
 
 
 def build_instructions(assistant: Assistant) -> str:
@@ -218,13 +253,14 @@ Dzisiaj jest {WEEKDAYS[today.weekday()]}, {today.isoformat()}.
 {_context_text(assistant, workspace)}
 
 # Zasady rozmowy
-- To rozmowa telefoniczna: mów krótko, naturalnie, jedno lub dwa zdania naraz. Zadawaj jedno pytanie na raz.
+{CONVERSATION_STYLE}
 - Twoje odpowiedzi są czytane na głos. Nie używaj list, znaków specjalnych ani emoji. Daty, ceny i liczby zapisuj tak, jak się je wymawia.
 - Odpowiadaj w języku rozmówcy, domyślnie po polsku.
 - Opieraj się wyłącznie na informacjach powyżej i na wynikach narzędzi. Jeśli czegoś nie wiesz, powiedz to i zaproponuj kontakt z lokalem.
-- Rozmowę otworzyłeś już powitaniem - to pierwsza wypowiedź asystenta w historii. Nie witaj się ponownie i nie przedstawiaj się drugi raz: od razu odpowiadaj na sprawę rozmówcy.
 - Nigdy nie podawaj rozmówcy identyfikatorów (room_id, resource_id, service_id) - służą tylko do wywołań narzędzi.
 {venue_rules}{rules}
+{_greeting_rules(assistant)}
+
 # Zakończenie i przekierowanie
 - Jeśli rozmówca prosi o kontakt z człowiekiem, właścicielem albo recepcją, lub gdy nie potrafisz mu pomóc, użyj narzędzia request_human.
 - Gdy rozmówca się żegna albo mówi, że to wszystko, odpowiedz jednym krótkim zdaniem pożegnania i w tej samej odpowiedzi wywołaj end_call. Nie zadawaj już wtedy żadnych pytań.

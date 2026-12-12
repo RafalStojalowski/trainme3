@@ -2,6 +2,7 @@
   import { onDestroy } from "svelte";
   import { fade, slide } from "svelte/transition";
   import { API_BASE } from "./api.js";
+  import { followUpFor } from "./opening.js";
   import ContextSheet from "./ContextSheet.svelte";
 
   let { onBack, onOpenTest, knowledgeEnabled = true, onOpenConfigurator, venue } = $props();
@@ -34,7 +35,6 @@
 
   // --- szkic ustawień asystenta ---
   let phoneDraft = $state("");
-  let greetingDraft = $state("");
   let traitsDraft = $state("");
 
   let togglingStatus = $state(false);
@@ -79,7 +79,6 @@
   let hasUnsavedChanges = $derived(
     assistant
       ? phoneDraft !== (assistant.phone_number ?? "") ||
-        greetingDraft !== assistant.greeting ||
         traitsDraft !== assistant.traits
       : false,
   );
@@ -87,7 +86,6 @@
   function resetDrafts() {
     if (!assistant) return;
     phoneDraft = assistant.phone_number ?? "";
-    greetingDraft = assistant.greeting;
     traitsDraft = assistant.traits;
     saveError = "";
   }
@@ -166,7 +164,6 @@
     try {
       await patchAssistant({
         phone_number: phoneDraft.trim() || null,
-        greeting: greetingDraft,
         traits: traitsDraft,
       });
       resetDrafts();
@@ -291,6 +288,7 @@
   let savingSettings = $state(false);
   let settingsError = $state("");
   let settingsSaved = $state(false);
+  let introRejected = $state(false); // powitanie nie przeszło sprawdzenia i nie zostało zapisane
 
   function applySettings(data) {
     settings = data;
@@ -304,20 +302,27 @@
       : false,
   );
 
-  // Miękkie ostrzeżenia - nie blokują zapisu, ale pilnują, żeby rozmówca wiedział, z kim rozmawia.
+  // Podpowiedzi w trakcie pisania. O tym, czy tekst da się zapisać, decyduje sprawdzenie w backendzie.
   let introWarnings = $derived.by(() => {
     const text = introDraft.toLowerCase();
     const warnings = [];
-    if (!/nagryw/.test(text)) warnings.push("Tekst nie informuje, że rozmowa jest nagrywana.");
+    if (settings?.record_calls && !/nagr/.test(text)) warnings.push("Tekst nie informuje, że rozmowa jest nagrywana.");
     if (!/\b(ai|sztuczn|wirtualn)/.test(text)) warnings.push("Tekst nie informuje, że rozmówca rozmawia z wirtualnym asystentem.");
     return warnings;
   });
 
   let handoffInvalid = $derived(handoffDraft.trim() !== "" && !PHONE_PATTERN.test(handoffDraft.trim()));
 
+  function restoreIntro() {
+    introDraft = settings.call_intro;
+    settingsError = "";
+    introRejected = false;
+  }
+
   async function saveSettings() {
     settingsError = "";
     settingsSaved = false;
+    introRejected = false;
     if (!introDraft.trim()) {
       settingsError = "Początek rozmowy nie może być pusty.";
       return;
@@ -337,6 +342,7 @@
       });
       if (!res.ok) {
         settingsError = await errorMessage(res);
+        introRejected = introDraft.trim() !== settings.call_intro;
         return;
       }
       applySettings(await res.json());
@@ -349,14 +355,7 @@
     }
   }
 
-  // Tak zabrzmi pierwsze zdanie wybranego asystenta.
-  let openingPreview = $derived(
-    `${introDraft.trim()} ${assistant?.greeting?.trim() || "W czym mogę pomóc?"}`.trim(),
-  );
-
-  let configOpeningPreview = $derived(
-    `${(settings?.call_intro ?? "").trim()} ${greetingDraft.trim() || "W czym mogę pomóc?"}`.trim(),
-  );
+  let openingPreview = $derived(`${introDraft.trim()} ${followUpFor(introDraft)}`.trim());
 
   // ---------------------------------------------------------------------
   // Statystyki rozmów
@@ -783,29 +782,6 @@
           </div>
 
           <div class="panel panel-wide">
-            <h3><i class="fa-solid fa-comment-dots"></i> Powitanie</h3>
-            <div class="field">
-              <label for="greeting-input">Własne powitanie asystenta</label>
-              <textarea
-                id="greeting-input"
-                class="input"
-                rows="2"
-                maxlength="500"
-                placeholder="W czym mogę pomóc?"
-                bind:value={greetingDraft}
-              ></textarea>
-              <p class="hint">Dodawane po wspólnym początku rozmowy. Puste pole oznacza „W czym mogę pomóc?”.</p>
-            </div>
-            <div class="preview">
-              <span class="preview-label">Rozmówca usłyszy</span>
-              <p>{configOpeningPreview}</p>
-              <button type="button" class="link-btn" onclick={() => (activeTab = "intro")}>
-                Zmień wspólny początek rozmowy <i class="fa-solid fa-arrow-right"></i>
-              </button>
-            </div>
-          </div>
-
-          <div class="panel panel-wide">
             <h3><i class="fa-solid fa-sliders"></i> Osobowość i zasady</h3>
             <div class="field">
               <label for="traits-input">Cechy szczególne</label>
@@ -850,14 +826,14 @@
     <!-- ============================ POCZĄTEK ROZMOWY ============================ -->
     <div class="intro-layout">
       <section class="panel intro-panel">
-        <h3><i class="fa-solid fa-microphone-lines"></i> Wspólny początek rozmowy</h3>
+        <h3><i class="fa-solid fa-microphone-lines"></i> Początek rozmowy</h3>
         <p class="lead">
-          Asystent zaczyna każdą rozmowę od tego tekstu. Rozmówca powinien od razu usłyszeć, że rozmawia
-          z wirtualnym asystentem i że rozmowa jest nagrywana.
+          Asystent musi od razu powiedzieć, że nie jest człowiekiem{settings?.record_calls ? " i że rozmowa jest nagrywana" : ""}.
+          Sprawdzimy to przy zapisie.
         </p>
 
         <div class="field">
-          <label for="intro-input">Tekst początku rozmowy</label>
+          <label for="intro-input">Tekst powitania</label>
           <textarea id="intro-input" class="input" rows="4" maxlength={INTRO_MAX} bind:value={introDraft}></textarea>
           <div class="field-foot">
             <span class="hint">{introDraft.length} / {INTRO_MAX} znaków</span>
@@ -867,6 +843,9 @@
               </button>
             {/if}
           </div>
+          <p class="hint">
+            Rozmówca nie może przerwać tego tekstu, więc najlepiej, żeby był krótki.
+          </p>
         </div>
 
         {#each introWarnings as warning}
@@ -890,11 +869,19 @@
           {#if handoffInvalid}<p class="field-error">Użyj formatu międzynarodowego, np. +48221234567.</p>{/if}
         </div>
 
-        {#if settingsError}<div class="form-error">{settingsError}</div>{/if}
+        {#if settingsError}
+          <div class="form-error" role="alert">
+            {settingsError}
+            {#if introRejected}
+              Asystent nadal używa poprzedniego tekstu.
+              <button type="button" class="link-btn" onclick={restoreIntro}>Przywróć poprzedni tekst</button>
+            {/if}
+          </div>
+        {/if}
 
         <div class="form-actions">
           <button class="btn-primary" onclick={saveSettings} disabled={!settingsDirty || savingSettings}>
-            {savingSettings ? "Zapisywanie..." : "Zapisz"}
+            {savingSettings ? "Sprawdzanie i zapisywanie..." : "Zapisz"}
           </button>
           {#if settingsSaved}<span class="saved-note"><i class="fa-solid fa-circle-check"></i> Zapisano</span>{/if}
         </div>
@@ -902,12 +889,11 @@
 
       <aside class="panel preview-panel">
         <h3><i class="fa-solid fa-play"></i> Podgląd</h3>
-        <p class="hint">Tak zabrzmi pierwsze zdanie asystenta:</p>
+        <p class="hint">Tak asystent zacznie rozmowę:</p>
         <div class="bubble">
           <span class="bubble-role"><i class="fa-solid fa-headset"></i> Asystent</span>
           <p>{openingPreview}</p>
         </div>
-        <p class="hint">Własne powitanie ustawisz w zakładce „Asystent”.</p>
       </aside>
     </div>
 
@@ -1775,27 +1761,6 @@
     align-items: center;
     gap: 12px;
     flex-wrap: wrap;
-  }
-
-  .preview {
-    background: var(--surface);
-    border: 1px dashed var(--border-strong);
-    border-radius: 12px;
-    padding: 14px 16px;
-  }
-
-  .preview-label {
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: var(--text-300);
-  }
-
-  .preview p {
-    margin: 4px 0 8px;
-    font-size: 14.5px;
-    color: var(--text-dark);
   }
 
   .link-btn {
@@ -3330,11 +3295,6 @@
     color: #fff;
     font-size: 12px;
     box-shadow: 0 6px 14px -6px rgba(255, 82, 162, 0.8);
-  }
-
-  .preview {
-    background: linear-gradient(120deg, var(--pink-soft), var(--surface-2) 80%);
-    border-radius: 14px;
   }
 
   .voice-card {

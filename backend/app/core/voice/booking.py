@@ -460,7 +460,7 @@ def parse_time(value: str) -> datetime.time | None:
 # odczytał rozmówcy imię i nazwisko w którejś wcześniejszej wypowiedzi, a rozmówca na to odpowiedział.
 
 NAME_NOT_CONFIRMED = (
-    "Najpierw powtórz rozmówcy imię i nazwisko, przeliteruj nazwisko i poczekaj, aż potwierdzi pisownię. "
+    "Najpierw wypowiedz w zdaniu imię i nazwisko rozmówcy w mianowniku, bez literowania, i poczekaj, aż je potwierdzi. "
     "Dopiero potem wywołaj rezerwację z dokładnie tą wersją imienia i nazwiska."
 )
 # Odmiana w zdaniu („Jana Nowaka”) - dopuszczamy końcówkę dłuższą o najwyżej tyle liter.

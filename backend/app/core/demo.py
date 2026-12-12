@@ -14,6 +14,8 @@ from app.core.auth import demo_account_out
 from app.core.errors import ConflictError, InvalidInputError, NotFoundError
 from app.core.roles import is_reserved_email
 from app.core.security import hash_password
+from app.core.voice.intro_check import ensure_compliant_intro
+from app.core.voice.prompt import DEFAULT_CALL_INTRO_NO_RECORDING
 from app.models import DemoAccount, DemoAssistant, DemoBooking, DemoLocation, User
 from app.schemas import (
     DEMO_MAX_BOOKINGS,
@@ -61,7 +63,7 @@ def _seed(db: DbSession, account: DemoAccount) -> None:
             account_id=account.id,
             name="Recepcja",
             voice=DEMO_VOICE,
-            greeting="W czym mogę pomóc?",
+            greeting=DEFAULT_CALL_INTRO_NO_RECORDING,
             traits="Uprzejma i konkretna. Odpowiada na pytania o lokal i przyjmuje rezerwacje.",
         )
     )
@@ -183,6 +185,9 @@ def update_demo_assistant(db: DbSession, account: DemoAccount, payload: DemoAssi
     assistant = db.scalar(select(DemoAssistant).where(DemoAssistant.account_id == account.id))
     if not assistant:
         raise NotFoundError("Assistant not found")
+    # Jak w systemie (call_settings): zmienione powitanie musi mówić o wirtualnym asystencie. Demo nie nagrywa rozmów.
+    if payload.greeting not in (assistant.greeting, DEFAULT_CALL_INTRO_NO_RECORDING):
+        ensure_compliant_intro(payload.greeting, record_calls=False)
     for field, value in payload.model_dump().items():
         setattr(assistant, field, value)
     assistant.voice = DEMO_VOICE

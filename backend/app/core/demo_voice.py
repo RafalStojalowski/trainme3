@@ -18,7 +18,13 @@ from app.config import settings
 from app.core.demo import count_bookings, overlapping_booking
 from app.core.errors import ConflictError, ExternalServiceError, NotFoundError, ServiceUnavailableError
 from app.core.voice.booking import NAME_NOT_CONFIRMED, name_was_confirmed
-from app.core.voice.prompt import DEFAULT_CALL_INTRO_NO_RECORDING, DEFAULT_FOLLOW_UP, WEEKDAYS
+from app.core.voice.prompt import (
+    CONVERSATION_STYLE,
+    DEFAULT_CALL_INTRO_NO_RECORDING,
+    WEEKDAYS,
+    confirmation_rules,
+    follow_up_for,
+)
 from app.core.voice.testing import generate_reply, is_goodbye, synthesize_voice
 from app.models import DemoAccount, DemoAssistant, DemoBooking, DemoCall, DemoLocation
 from app.schemas import (
@@ -62,11 +68,6 @@ def _location(db: DbSession, account: DemoAccount) -> DemoLocation | None:
     return db.scalar(select(DemoLocation).where(DemoLocation.account_id == account.id))
 
 
-def opening_line(assistant: DemoAssistant) -> str:
-    # Wersja pokazowa nie nagrywa rozmów - stały wstęp bez zapowiedzi nagrania (jak w panelu asystenta demo).
-    return f"{DEFAULT_CALL_INTRO_NO_RECORDING} {assistant.greeting.strip() or DEFAULT_FOLLOW_UP}"
-
-
 def build_demo_instructions(assistant: DemoAssistant, location: DemoLocation | None) -> str:
     today = datetime.date.today()
     if location:
@@ -88,7 +89,7 @@ Dzisiaj jest {WEEKDAYS[today.weekday()]}, {today.isoformat()}.
 {place}
 
 # Zasady rozmowy
-- To rozmowa telefoniczna: mów krótko, naturalnie, jedno lub dwa zdania naraz. Zadawaj jedno pytanie na raz.
+{CONVERSATION_STYLE}
 - Twoje odpowiedzi są czytane na głos. Nie używaj list, znaków specjalnych ani emoji. Daty, ceny i liczby zapisuj tak, jak się je wymawia.
 - Odpowiadaj w języku rozmówcy, domyślnie po polsku.
 - Opieraj się wyłącznie na informacjach powyżej i na wynikach narzędzi. Jeśli czegoś nie wiesz, powiedz to i zaproponuj kontakt z lokalem.
@@ -99,9 +100,8 @@ Dzisiaj jest {WEEKDAYS[today.weekday()]}, {today.isoformat()}.
 - Zanim powiesz, że termin jest wolny, sprawdź to narzędziem check_availability.
 - Jeśli lokal jest w tym terminie zajęty, zaproponuj rozmówcy terminy z pola propozycje_innych_terminow. Nie wymyślaj innych terminów.
 - Do rezerwacji potrzebujesz: daty przyjazdu i wyjazdu, liczby osób oraz imienia i nazwiska gościa.
-- Imię i nazwisko: rozpoznawanie mowy często je przekręca. Gdy je usłyszysz, powtórz rozmówcy imię i nazwisko w mianowniku, dokładnie tak, jak trafią do rezerwacji, przeliteruj nazwisko (np. „Jan Nowak, nazwisko: N, O, W, A, K”) i zapytaj, czy pisownia się zgadza. Jeśli rozmówca poprawia, poproś o przeliterowanie i potwierdź jeszcze raz.
-- Przed wywołaniem create_reservation powtórz wszystkie szczegóły wraz z ceną i poczekaj na wyraźne potwierdzenie. Imię i nazwisko podaj w narzędziu dokładnie w potwierdzonej wersji.
-- Po udanym create_reservation powiedz, że rezerwacja jest potwierdzona.
+{confirmation_rules("create_reservation", with_price=True)}
+- Po udanym create_reservation powiedz jednym krótkim zdaniem, że rezerwacja jest potwierdzona. Nie powtarzaj szczegółów.
 - Jeśli create_reservation zwróci błąd (np. termin został właśnie zajęty), przeproś, sprawdź dostępność ponownie i zaproponuj inny termin.
 
 # Zakończenie i przekierowanie
@@ -264,7 +264,7 @@ def run_demo_chat(db: DbSession, account: DemoAccount, history: list[tuple[str, 
         )
 
     def create_reservation(guest_name: str, check_in: str, check_out: str, guests: int = 1) -> dict:
-        """Rezerwuje cały lokal. Wywołaj dopiero po wyraźnym potwierdzeniu szczegółów przez rozmówcę.
+        """Rezerwuje cały lokal. Wywołaj od razu, gdy rozmówca na końcu rozmowy zgodzi się na rezerwację.
 
         Args:
             guest_name: Imię i nazwisko gościa.
@@ -354,8 +354,10 @@ def _calls_count(db: DbSession, account: DemoAccount) -> int:
 
 def test_info(db: DbSession, account: DemoAccount):
     """Powitanie, od którego zaczyna się rozmowa testowa. Samo otwarcie rozmowy niczego nie zapisuje."""
+    intro = _assistant(db, account).greeting.strip() or DEFAULT_CALL_INTRO_NO_RECORDING
     return DemoTestInfoOut(
-        greeting=opening_line(_assistant(db, account)),
+        intro=intro,
+        greeting=follow_up_for(intro),
         remaining_calls=max(0, DEMO_MAX_CALLS - _calls_count(db, account)),
     )
 

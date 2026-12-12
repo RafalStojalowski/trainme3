@@ -1,5 +1,6 @@
 <script>
   import { API_BASE } from "../api.js";
+  import { followUpFor } from "../opening.js";
   import DemoAssistantTest from "./DemoAssistantTest.svelte";
   import DemoCallStats from "./DemoCallStats.svelte";
 
@@ -11,21 +12,23 @@
 
   // W wersji pokazowej dostępny jest tylko jeden głos (backend i tak zapisuje wyłącznie ten).
   const DEMO_VOICE = "Wojciech";
-  // Stały początek każdej rozmowy - informuje, że dzwoniący rozmawia z wirtualnym asystentem.
-  const INTRO = "Dzień dobry, z tej strony wirtualny asystent.";
-  const DEFAULT_GREETING = "W czym mogę pomóc?";
+  const DEFAULT_GREETING = "Dzień dobry, z tej strony wirtualny asystent.";
 
   let form = $state(null);
   let loading = $state(true);
   let error = $state("");
   let saving = $state(false);
   let saved = $state(false);
+  let savedGreeting = $state("");
+  let greetingRejected = $state(false); // powitanie nie przeszło sprawdzenia i nie zostało zapisane
+  let followUp = $derived(followUpFor(form?.greeting ?? ""));
 
   async function load() {
     try {
       const res = await fetch(`${API_BASE}/api/demo/assistant`, { credentials: "include" });
       if (!res.ok) throw new Error(String(res.status));
       form = await res.json();
+      savedGreeting = form.greeting;
     } catch {
       error = "Nie udało się wczytać asystenta.";
     } finally {
@@ -35,12 +38,23 @@
 
   load();
 
+  function restoreGreeting() {
+    form.greeting = savedGreeting;
+    greetingRejected = false;
+    error = "";
+  }
+
   async function save(event) {
     event.preventDefault();
     error = "";
     saved = false;
+    greetingRejected = false;
     if (!form.name.trim()) {
       error = "Podaj nazwę asystenta.";
+      return;
+    }
+    if (!form.greeting.trim()) {
+      error = "Powitanie nie może być puste.";
       return;
     }
     saving = true;
@@ -52,10 +66,14 @@
         body: JSON.stringify({ name: form.name, greeting: form.greeting, traits: form.traits }),
       });
       if (!res.ok) {
-        error = "Nie udało się zapisać. Sprawdź długość pól.";
+        const body = await res.json().catch(() => null);
+        const explained = typeof body?.detail === "string" && (res.status === 422 || res.status === 503);
+        error = explained ? body.detail : "Nie udało się zapisać. Sprawdź długość pól.";
+        greetingRejected = explained && form.greeting.trim() !== savedGreeting;
         return;
       }
       form = await res.json();
+      savedGreeting = form.greeting;
       saved = true;
       onSaved?.();
     } catch {
@@ -95,9 +113,14 @@
 
     <label class="field">
       <span>Powitanie</span>
-      <input type="text" maxlength="500" bind:value={form.greeting} placeholder={DEFAULT_GREETING} />
-      <span class="hint">Zdanie, które asystent powie zaraz po stałym wstępie.</span>
+      <textarea rows="2" maxlength="500" bind:value={form.greeting}></textarea>
+      <span class="hint">Asystent musi od razu powiedzieć, że nie jest człowiekiem. Sprawdzimy to przy zapisie.</span>
     </label>
+    {#if form.greeting.trim() !== DEFAULT_GREETING}
+      <button type="button" class="text-btn" onclick={() => (form.greeting = DEFAULT_GREETING)}>
+        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Przywróć tekst domyślny
+      </button>
+    {/if}
 
     <label class="field">
       <span>Styl i zasady rozmowy</span>
@@ -110,20 +133,28 @@
         <span class="avatar" aria-hidden="true"><i class="fa-solid fa-headset"></i></span>
         <div class="bubble">
           <span class="speaker">Wirtualny asystent · głos {DEMO_VOICE}</span>
-          <!-- Jedna wypowiedź w jednym dymku: stały wstęp w pierwszej linijce, powitanie w drugiej. -->
           <p class="utterance">
-            <span class="part fixed" title="Stała część - nie można jej zmienić">{INTRO}</span>
-            <span class="part custom" class:placeholder={!form.greeting.trim()} title="Twoje powitanie - pole „Powitanie”">{form.greeting.trim() || DEFAULT_GREETING}</span>
+            <span class="part custom" title="Twoje powitanie">{form.greeting.trim()}</span>
+            {#if followUp}<span class="part fixed" title="Asystent dodaje to pytanie sam">{followUp}</span>{/if}
           </p>
         </div>
       </div>
-      <div class="legend">
-        <span><span class="swatch fixed" aria-hidden="true"></span> <i class="fa-solid fa-lock" aria-hidden="true"></i> stały wstęp</span>
-        <span><span class="swatch custom" aria-hidden="true"></span> Twoje powitanie (pole „Powitanie”)</span>
-      </div>
+      {#if followUp}
+        <div class="legend">
+          <span><span class="swatch custom" aria-hidden="true"></span> Twoje powitanie</span>
+          <span><span class="swatch fixed" aria-hidden="true"></span> pytanie, które asystent dodaje sam</span>
+        </div>
+      {/if}
     </div>
 
-    {#if error}<div class="form-error">{error}</div>{/if}
+    {#if error}
+      <div class="form-error" role="alert">
+        {error}
+        {#if greetingRejected}
+          <button type="button" class="text-btn" onclick={restoreGreeting}>Przywróć poprzedni tekst</button>
+        {/if}
+      </div>
+    {/if}
     <div class="actions">
       <button type="submit" class="btn-primary" disabled={saving}>
         {saving ? "Zapisywanie..." : setupMode ? "Zapisz i przejdź dalej" : "Zapisz"}
@@ -144,6 +175,22 @@
     font-size: 12px;
     font-weight: 400;
     color: var(--text-500);
+  }
+
+  .text-btn {
+    align-self: flex-start;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--pink-text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .text-btn:hover {
+    text-decoration: underline;
   }
 
   .locked-input {
@@ -255,11 +302,6 @@
     background-image: linear-gradient(var(--pink-border), var(--pink-border));
   }
 
-  .part.custom.placeholder {
-    font-style: italic;
-    color: var(--text-500);
-  }
-
   .legend {
     display: flex;
     flex-wrap: wrap;
@@ -267,10 +309,6 @@
     padding-left: 46px;
     font-size: 12px;
     color: var(--text-500);
-  }
-
-  .legend i {
-    font-size: 10px;
   }
 
   .swatch {

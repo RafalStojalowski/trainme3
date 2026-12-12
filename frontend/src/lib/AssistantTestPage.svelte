@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, tick } from "svelte";
   import { API_BASE } from "./api.js";
+  import { isInterruption, splitHeard, withoutEcho } from "./bargeIn.js";
   
   let { onBack } = $props();
 
@@ -12,11 +13,14 @@
   let loading = $state(true);
   let info = $state(null);
 
-  // Wiadomość: { role, text, llmMs?, ttsMs?, toolCalls? }
+  // Wiadomość: { role, text, unheard?, intro?, llmMs?, ttsMs?, toolCalls? }
+  // unheard = część wypowiedzi asystenta, której rozmówca nie usłyszał, bo mu przerwał.
+  // intro = wstęp z informacją o asystencie i nagrywaniu - jego nie można przerwać.
   let messages = $state([]);
   let draft = $state("");
   let interim = $state("");
   let phase = $state("idle"); // "idle" | "thinking" | "speaking"
+  let introPlaying = $state(false);
   let handsFree = $state(false);
   let listening = $state(false);
   let speakEnabled = $state(true);
@@ -29,6 +33,10 @@
   let greetingSpoken = false;
   let stopRecognition = null;
   let stopPlayback = null;
+  // Trwająca wypowiedź asystenta: { index, live, text, audio, cancelled }.
+  let speech = null;
+  // Trwające nasłuchiwanie: { spoken, heard } - spoken to wypowiedź asystenta, której echo może słyszeć mikrofon.
+  let hearing = null;
 
   let missingIntegrations = $derived(
     integrations
@@ -73,6 +81,8 @@
   function stopAll() {
     epoch++;
     handsFree = false;
+    speech = null;
+    introPlaying = false;
     stopListening();
     stopAudio();
     phase = "idle";
@@ -95,7 +105,11 @@
       return;
     }
     info = await res.json();
-    messages = [{ role: "assistant", text: info.greeting }];
+    messages = [
+      { role: "assistant", text: info.intro, intro: true },
+      // Pytanie po wstępie - puste, gdy wstęp sam kończy się pytaniem.
+      { role: "assistant", text: info.greeting },
+    ].filter((message) => message.text);
   }
 
   // ---- Głos asystenta (Fish Audio) ----
@@ -104,10 +118,11 @@
     if (stopPlayback) stopPlayback();
   }
 
-  function playBlob(blob) {
+  function playBlob(blob, run) {
     return new Promise((resolve) => {
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      run.audio = audio;
       const finish = () => {
         audio.pause();
         URL.revokeObjectURL(url);
@@ -124,12 +139,19 @@
     });
   }
 
-  async function speak(index) {
+  // live = wypowiedź w trakcie rozmowy; przerwana zostaje w historii tylko do miejsca, które rozmówca usłyszał.
+  async function speak(index, live = true) {
     const text = messages[index]?.text;
     if (!text) return;
     stopAudio();
     const myEpoch = epoch;
+    const run = { index, live, text, audio: null, cancelled: false };
+    speech = run;
     phase = "speaking";
+    introPlaying = live && Boolean(messages[index].intro);
+    // Mikrofon słucha także teraz (poza wstępem), żeby rozmówca mógł przerwać.
+    if (hearing) stopListening();
+    else if (handsFree) startListening();
     try {
       const started = performance.now();
       const res = await fetch(`${API_BASE}/api/assistant/test/speech`, {
@@ -140,24 +162,48 @@
       });
       if (!res.ok) throw new Error(await errorText(res));
       const blob = await res.blob();
-      if (myEpoch !== epoch) return;
+      if (myEpoch !== epoch || run.cancelled) return;
       messages[index].ttsMs = Math.round(performance.now() - started);
-      await playBlob(blob);
+      await playBlob(blob, run);
     } catch (e) {
-      if (myEpoch === epoch) {
+      if (myEpoch === epoch && !run.cancelled) {
         error = e.message;
         handsFree = false;
+        stopListening();
       }
     } finally {
-      if (myEpoch === epoch) phase = "idle";
+      if (speech === run) {
+        speech = null;
+        introPlaying = false;
+        phase = "idle";
+        // Mikrofon złapał echo asystenta - zaczynamy słuchać od nowa. Inaczej słuchamy dalej bez przerwy.
+        if (hearing?.heard) stopListening();
+        else if (hearing) hearing.spoken = "";
+      }
     }
+  }
+
+  /** Rozmówca przerywa: asystent milknie, a w historii zostaje tylko to, co zdążył powiedzieć. */
+  function interruptSpeech() {
+    const run = speech;
+    if (!run) return;
+    run.cancelled = true;
+    speech = null;
+    if (run.live) {
+      const { heard, unheard } = splitHeard(run.text, run.audio);
+      messages[run.index].text = heard;
+      messages[run.index].unheard = unheard;
+    }
+    stopAudio();
+    phase = "idle";
   }
 
   // ---- Rozmowa z modelem (Gemini) ----
 
   async function sendUser(raw) {
     const text = raw.trim();
-    if (!text || busy || ended) return;
+    if (!text || phase === "thinking" || introPlaying || ended) return;
+    interruptSpeech();
     stopListening();
     error = "";
     messages.push({ role: "user", text });
@@ -202,6 +248,7 @@
   }
 
   function sendDraft() {
+    if (phase === "thinking" || introPlaying) return;
     const text = draft;
     draft = "";
     sendUser(text);
@@ -214,7 +261,7 @@
   }
 
   function startListening() {
-    if (!speechSupported || listening || phase !== "idle" || ended) return;
+    if (!speechSupported || hearing || phase === "thinking" || introPlaying || ended) return;
 
     const recognition = new SpeechRecognitionApi();
     recognition.lang = "pl-PL";
@@ -223,6 +270,8 @@
 
     let finalText = "";
     let discarded = false;
+    const session = { spoken: speech?.text ?? "", heard: "" };
+    hearing = session;
 
     stopRecognition = () => {
       discarded = true;
@@ -240,7 +289,12 @@
         if (result.isFinal) finalText += result[0].transcript;
         else partial += result[0].transcript;
       }
-      interim = finalText + partial;
+      session.heard = finalText + partial;
+      if (speech) {
+        if (discarded || !isInterruption(session.heard, session.spoken)) return;
+        interruptSpeech();
+      }
+      interim = withoutEcho(session.heard, session.spoken);
     };
     recognition.onerror = (event) => {
       // Cisza i ręczne przerwanie to normalne zakończenia, nie błędy.
@@ -252,18 +306,22 @@
           : `Błąd rozpoznawania mowy: ${event.error}`;
     };
     recognition.onend = () => {
+      if (hearing !== session) return;
       listening = false;
       interim = "";
       stopRecognition = null;
-      if (discarded) return;
-      if (finalText.trim()) sendUser(finalText);
-      else if (handsFree && phase === "idle") startListening();
+      hearing = null;
+      // Dopóki asystent mówi, nieprzerwany, w finalText jest tylko jego echo.
+      const text = discarded || speech ? "" : withoutEcho(finalText, session.spoken);
+      if (text) sendUser(text);
+      else if (handsFree) startListening();
     };
 
     try {
       recognition.start();
     } catch {
       stopRecognition = null;
+      hearing = null;
     }
   }
 
@@ -276,18 +334,27 @@
     if (!speechSupported) return;
     handsFree = true;
     error = "";
-    if (phase !== "idle") return;
+    if (phase !== "idle") {
+      startListening();
+      return;
+    }
 
     // Prawdziwa rozmowa zaczyna się od powitania asystenta.
-    if (!greetingSpoken && speakEnabled && messages.length === 1 && messages[0].role === "assistant") {
+    if (!greetingSpoken && speakEnabled && messages.length > 0 && messages.every((m) => m.role === "assistant")) {
       greetingSpoken = true;
-      await speak(0);
+      const myEpoch = epoch;
+      const openingLength = messages.length;
+      for (let i = 0; i < openingLength; i++) {
+        await speak(i);
+        // Rozmówca przerwał, wyłączył mikrofon albo zaczął od nowa.
+        if (myEpoch !== epoch || !handsFree || messages[i].unheard) return;
+      }
     }
     if (handsFree) startListening();
   }
 
   function replay(index) {
-    if (phase === "idle") speak(index);
+    if (phase === "idle") speak(index, false);
   }
 
   function formatArgs(args) {
@@ -306,7 +373,8 @@
     <h1>Testowanie <span class="highlight">asystentów</span></h1>
     <p>
       Rozmowa bez telefonu: mowę rozpoznaje przeglądarka, odpowiada Gemini, a głos generuje Fish Audio.
-      Rezerwacje są tylko symulowane - nic nie trafia do bazy.
+      Rezerwacje są tylko symulowane - nic nie trafia do bazy. Po wstępie możesz przerwać asystentowi w pół zdania:
+      zacznij mówić (najlepiej w słuchawkach) albo wyślij wiadomość.
     </p>
   </div>
 
@@ -359,8 +427,11 @@
               <div class="bubble">
                 {#if message.text}
                   {message.text}
-                {:else}
+                {:else if !message.unheard}
                   <em class="muted">(bez wypowiedzi)</em>
+                {/if}
+                {#if message.unheard}
+                  <span class="unheard" title="Rozmówca przerwał - tego już nie usłyszał">{message.unheard}</span>
                 {/if}
 
                 {#each message.toolCalls ?? [] as call}
@@ -435,7 +506,7 @@
             disabled={ended}
             onkeydown={(e) => e.key === "Enter" && sendDraft()}
           />
-          <button class="btn-send" onclick={sendDraft} disabled={busy || ended || !draft.trim()}>Wyślij</button>
+          <button class="btn-send" onclick={sendDraft} disabled={phase === "thinking" || introPlaying || ended || !draft.trim()}>Wyślij</button>
         </div>
 
         <div class="options">
@@ -451,7 +522,7 @@
 
       <aside class="prompt-card">
         <h4>Powitanie</h4>
-        <p>{info?.greeting ?? ""}</p>
+        <p>{info ? `${info.intro} ${info.greeting}` : ""}</p>
         <h4>Prompt systemowy</h4>
         <pre>{info?.instructions ?? ""}</pre>
       </aside>
@@ -650,6 +721,11 @@
   .bubble.interim {
     opacity: 0.6;
     font-style: italic;
+  }
+
+  .unheard {
+    opacity: 0.45;
+    text-decoration: line-through;
   }
 
   .bubble-meta {

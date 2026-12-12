@@ -11,8 +11,19 @@ import json
 import logging
 from dataclasses import dataclass
 
-from livekit.agents import Agent, AgentServer, AgentSession, JobContext, JobProcess, ToolError, cli, function_tool
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    JobContext,
+    JobProcess,
+    RunContext,
+    ToolError,
+    cli,
+    function_tool,
+)
 from livekit.agents.beta.tools import EndCallTool
+from livekit.agents.types import FlushSentinel
 from livekit.agents.voice.recorder_io import RecorderIO
 from livekit.plugins import fishaudio, google, silero, soniox
 
@@ -21,18 +32,38 @@ from app.database import SessionLocal
 from app.models import User
 from app.core.voice import booking
 from app.core.modules import load_workspace
-from app.core.voice.prompt import booking_enabled, booking_unit, build_instructions, call_intro_for, opening_line
+from app.core.voice.greeting import GreetingFilter
+from app.core.voice.prompt import booking_enabled, booking_unit, build_instructions, call_intro_for, follow_up_for
 from app.core.voice.recordings import RECORDINGS_DIR
 
 logger = logging.getLogger("trainme.voice")
 
 UNKNOWN_NUMBER_MESSAGE = "Przepraszamy, ten numer nie jest obecnie obsługiwany."
 
+# Rozmówca może przerwać asystentowi w każdej chwili poza wstępem
+# (informacja o asystencie i nagrywaniu, patrz _say_opening). W historii rozmowy zostaje wtedy tylko to,
+# co zdążył usłyszeć, a narzędzie, które już pracuje (np. zapis rezerwacji), kończy się normalnie.
+TURN_HANDLING = {
+    "interruption": {
+        "enabled": True,
+        # Wykrywanie lokalne (Silero). "adaptive" wysyłałoby dźwięk rozmowy do chmury LiveKit.
+        "mode": "vad",
+        # Tyle sekund mowy rozmówcy wycisza asystenta.
+        "min_duration": 0.35,
+        # Kaszel albo hałas bez słów: asystent po chwili mówi dalej od miejsca, w którym ucichł.
+        "resume_false_interruption": True,
+        "false_interruption_timeout": 1.5,
+    }
+}
+
 
 @dataclass
 class CallSetup:
     assistant_id: int
     instructions: str
+    # Wstęp z informacją o asystencie i nagrywaniu (nie do przerwania), potem pytanie, w czym pomóc
+    # (puste, gdy wstęp sam kończy się pytaniem).
+    intro: str
     greeting: str
     voice_id: str | None
     # Ustawione, gdy asystent nie może przyjąć rozmowy - wtedy call_id jest puste.
@@ -57,10 +88,12 @@ def _prepare_call(
 
         rejected = booking.rejection(db, assistant)
         owner = db.get(User, assistant.user_id)
+        intro = call_intro_for(db, assistant)
         setup = CallSetup(
             assistant_id=assistant.id,
             instructions=build_instructions(assistant),
-            greeting=opening_line(assistant, call_intro_for(db, assistant)),
+            intro=intro,
+            greeting=follow_up_for(intro),
             voice_id=settings.assistant_voice_id,
             rejection=rejected[1] if rejected else None,
             call_id=None,
@@ -143,6 +176,20 @@ async def _transfer_to_number(room_name: str, participant_identity: str, number:
         )
 
 
+class InterruptibleEndCallTool(EndCallTool):
+    """Kończy rozmowę po pożegnaniu, chyba że rozmówca je przerwał - wtedy ma jeszcze coś do powiedzenia."""
+
+    async def _end_call(self, ctx: RunContext) -> str | None:
+        def on_speech_done(speech) -> None:
+            if speech.interrupted:
+                return
+            ctx.session.once("close", self._on_session_close)
+            ctx.session.shutdown()
+
+        ctx.speech_handle.add_done_callback(on_speech_done)
+        return self._end_instructions
+
+
 class HotelAssistant(Agent):
     """Asystent informacyjny: odpowiada na pytania i przekierowuje do człowieka."""
 
@@ -155,7 +202,7 @@ class HotelAssistant(Agent):
     ) -> None:
         super().__init__(
             instructions=setup.instructions,
-            tools=[EndCallTool(end_instructions="Pożegnaj się krótko z rozmówcą.")],
+            tools=[InterruptibleEndCallTool(end_instructions="Pożegnaj się krótko z rozmówcą.")],
         )
         self._assistant_id = setup.assistant_id
         self._call_id = setup.call_id
@@ -165,6 +212,28 @@ class HotelAssistant(Agent):
         self._handoff_number = setup.handoff_number
         # Zapis przebiegu rozmowy - na jego podstawie ustalamy wynik (booking.decide_outcome).
         self.facts = booking.CallFacts()
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        """Wycina ponowne powitanie z odpowiedzi modelu, zanim usłyszy je rozmówca (app/core/voice/greeting.py)."""
+        greeting_filter = GreetingFilter()
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            if isinstance(chunk, str):
+                if text := greeting_filter.feed(chunk):
+                    yield text
+                continue
+            if isinstance(chunk, FlushSentinel):
+                if text := greeting_filter.finish():
+                    yield text
+            elif chunk.delta and chunk.delta.tool_calls:
+                # Po samym powitaniu i tak nastąpi odpowiedź z wynikiem narzędzia - bez dodatkowego pytania.
+                text = greeting_filter.feed(chunk.delta.content or "") + greeting_filter.finish(use_follow_up=False)
+                chunk = chunk.model_copy(update={"delta": chunk.delta.model_copy(update={"content": text or None})})
+            elif chunk.delta and chunk.delta.content:
+                text = greeting_filter.feed(chunk.delta.content)
+                chunk = chunk.model_copy(update={"delta": chunk.delta.model_copy(update={"content": text or None})})
+            yield chunk
+        if text := greeting_filter.finish():
+            yield text
 
     def _require_confirmed_name(self, guest_name: str) -> None:
         """Rezerwacja tylko po odczytaniu rozmówcy imienia i nazwiska i jego odpowiedzi (booking.name_was_confirmed)."""
@@ -229,7 +298,7 @@ class BookingAssistant(HotelAssistant):
 
     @function_tool
     async def create_reservation(self, room_id: int, guest_name: str, check_in: str, check_out: str) -> dict:
-        """Tworzy rezerwację pokoju. Wywołaj dopiero po wyraźnym potwierdzeniu szczegółów przez rozmówcę.
+        """Tworzy rezerwację pokoju. Wywołaj od razu, gdy rozmówca na końcu rozmowy zgodzi się na rezerwację.
 
         Args:
             room_id: Identyfikator pokoju z wyniku check_availability.
@@ -293,7 +362,7 @@ class SlotBookingAssistant(HotelAssistant):
     async def create_booking(
         self, resource_id: int, date: str, time: str, guest_name: str, party_size: int = 0, service_id: int = 0
     ) -> dict:
-        """Tworzy rezerwację na godzinę. Wywołaj dopiero po wyraźnym potwierdzeniu szczegółów przez rozmówcę.
+        """Tworzy rezerwację na godzinę. Wywołaj od razu, gdy rozmówca na końcu rozmowy zgodzi się na rezerwację.
 
         Args:
             resource_id: Identyfikator z wyniku find_free_times.
@@ -339,6 +408,12 @@ async def _say_and_hang_up(ctx: JobContext, tts: fishaudio.TTS, text: str) -> No
     await session.start(agent=Agent(instructions=""), room=ctx.room)
     await session.say(text, allow_interruptions=False)
     await ctx.delete_room()
+
+
+async def _say_opening(session: AgentSession, setup: CallSetup) -> None:
+    """Wstęp rozmówca musi usłyszeć w całości (to, co powie w jego trakcie, jest pomijane). Pytanie po nim może przerwać."""
+    intro = session.say(setup.intro, allow_interruptions=False)
+    await (session.say(setup.greeting) if setup.greeting else intro)
 
 
 def _assistant_id_from_metadata(metadata: str) -> int | None:
@@ -389,6 +464,9 @@ async def entrypoint(ctx: JobContext) -> None:
         llm=google.LLM(model=settings.gemini_model, api_key=settings.google_api_key),
         tts=tts,
         vad=ctx.proc.userdata["vad"],
+        turn_handling=TURN_HANDLING,
+        # Domyślnie przez pierwsze 3 sekundy mowy asystenta nie da się mu przerwać (strojenie echa w przeglądarce).
+        aec_warmup_duration=None,
     )
 
     if not setup.booking_enabled:
@@ -459,7 +537,7 @@ async def entrypoint(ctx: JobContext) -> None:
         logger.exception("nie udało się uruchomić nagrywania rozmowy %s", setup.call_id)
         recorder = None
 
-    await session.say(setup.greeting)
+    await _say_opening(session, setup)
 
 
 def _missing_settings() -> list[str]:

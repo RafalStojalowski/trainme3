@@ -189,7 +189,6 @@ class AssistantOut(BaseModel):
     id: int
     status: str
     voice: str
-    greeting: str
     phone_number: str | None
     traits: str
     minutes_used: int
@@ -207,7 +206,6 @@ PhoneNumber = Annotated[
 class AssistantUpdate(InputModel):
     # Bez nazwy i głosu: asystent jest jeden na konto, a dostępny jest tylko głos „Wojciech”.
     status: Literal["active", "offline"] | None = None
-    greeting: str | None = Field(default=None, max_length=500)
     phone_number: PhoneNumber = None
     traits: str | None = Field(default=None, max_length=2000)
 
@@ -225,6 +223,8 @@ class TestCallOut(BaseModel):
 
 
 class TestInfoOut(BaseModel):
+    # Wstęp (informacja o asystencie i nagrywaniu) - rozmówca nie może go przerwać.
+    intro: str
     greeting: str
     instructions: str
 
@@ -448,6 +448,8 @@ class CallSettingsOut(BaseModel):
     default_call_intro: str
     is_default: bool
     handoff_number: str | None = None
+    # Nagrywanie rozmów z konfiguratora - wtedy początek rozmowy musi o nim informować.
+    record_calls: bool
 
 
 class CallSettingsUpdate(InputModel):
@@ -908,7 +910,8 @@ class DemoAssistantUpdate(InputModel):
 
     name: str = Field(min_length=1, max_length=255)
     # Bez pola głosu: w wersji pokazowej dostępny jest tylko jeden głos (DEMO_VOICE w app/core/demo.py).
-    greeting: str = Field(default="", max_length=500)
+    # Całe powitanie - nie może być puste, bo rozmówca zawsze ma usłyszeć, że rozmawia z AI.
+    greeting: str = Field(min_length=1, max_length=500)
     traits: str = Field(default="", max_length=2000)
 
 
@@ -1006,6 +1009,8 @@ DEMO_MAX_CALLS = 50
 
 
 class DemoTestInfoOut(BaseModel):
+    # Wstęp (informacja o asystencie i nagrywaniu) - rozmówca nie może go przerwać.
+    intro: str
     greeting: str
     remaining_calls: int
 
