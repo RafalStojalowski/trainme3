@@ -8,11 +8,13 @@
   import "leaflet/dist/leaflet.css";
   import { API_BASE } from "./api.js";
   import { capitalizeName } from "./format.js";
+  import { hoursLine } from "./hours.js";
+  import SpecialistEditor from "./SpecialistEditor.svelte";
   import AddressAutocomplete from "./AddressAutocomplete.svelte";
 
   const LAYOUT_TRANSITION_MS = 500;
 
-  let { onBack, cleaningEnabled = true, onOpenBusinessInfo, venue = DEFAULT_VENUE } = $props();
+  let { onBack, cleaningEnabled = true, onOpenBusinessInfo, venue = DEFAULT_VENUE, initialLocationId = null } = $props();
 
   // Słownictwo i pola zasobów zależne od typu lokali konta.
   const NAME_PLACEHOLDERS = {
@@ -29,6 +31,55 @@
   };
   let isAccommodation = $derived(venue.type === "accommodation");
   // Noclegi bez pokoi (konfigurator): lokal ma jeden zasób „Cały lokal” - edytujemy tylko jego pojemność i cenę.
+  // Gabinety: specjalista może przyjmować w kilku lokalizacjach, więc ma własny formularz z godzinami pracy.
+  let isClinic = $derived(venue.type === "clinic");
+  let specialists = $state([]);
+  let specialistsError = $state("");
+  let specialistById = $derived(Object.fromEntries(specialists.map((s) => [s.id, s])));
+
+  async function loadSpecialists() {
+    if (!isClinic) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/specialists`, { credentials: "include" });
+      if (!res.ok) throw new Error(String(res.status));
+      specialists = await res.json();
+      specialistsError = "";
+    } catch {
+      specialistsError = "Nie udało się wczytać godzin pracy specjalistów. Odśwież stronę.";
+    }
+  }
+
+  function specialistHours(room) {
+    const placement = specialistById[room.specialist_id]?.placements.find((p) => p.resource_id === room.id);
+    if (!placement) return "";
+    return placement.working_hours ? `Przyjmuje: ${hoursLine(placement.working_hours)}` : "Godziny jak w lokalizacji";
+  }
+
+  function otherPlaces(room) {
+    const others = specialistById[room.specialist_id]?.placements.filter((p) => p.resource_id !== room.id) ?? [];
+    return others.map((p) => p.location_name).join(", ");
+  }
+
+  async function refreshDetail() {
+    const res = await fetch(`${API_BASE}/api/locations/${detailLocation.id}`, { credentials: "include" });
+    if (!res.ok) throw new Error(String(res.status));
+    detailLocation = await res.json();
+  }
+
+  async function specialistSaved() {
+    showAddRoomForm = false;
+    editingRoomId = null;
+    try {
+      await refreshDetail();
+    } catch {
+      specialistsError = "Zmiany zapisano, ale nie udało się odświeżyć listy. Odśwież stronę.";
+      return;
+    }
+    await loadSpecialists();
+  }
+
+  let roomActionError = $state("");
+
   let wholeMode = $derived(venue.use_rooms === false);
   let capacityLabel = $derived(
     wholeMode ? "Maks. liczba gości" : venue.type === "restaurant" ? "Liczba miejsc" : "Ilość osób",
@@ -380,6 +431,8 @@
       const res = await fetch(`${API_BASE}/api/locations/${location.id}`, { credentials: "include" });
       if (res.ok) {
         detailLocation = await res.json();
+        roomActionError = "";
+        loadSpecialists();
         // Poczekaj aż animacja przesunięcia/zmiany rozmiaru mapy się zakończy,
         // zanim przeliczymy jej wymiary i dolecimy do budynku.
         setTimeout(() => {
@@ -435,8 +488,10 @@
         detailLocation = { ...detailLocation, resources: [...detailLocation.resources, room] };
         resetAddRoomForm();
       } else {
-        addRoomError = "Nie udało się dodać pokoju. Spróbuj ponownie.";
+        addRoomError = `Nie udało się dodać: ${venue.resource_singular}. Spróbuj ponownie.`;
       }
+    } catch {
+      addRoomError = "Nie udało się połączyć z serwerem.";
     } finally {
       addingRoom = false;
     }
@@ -499,6 +554,21 @@
     confirmDeleteRoomId = null;
   }
 
+  // Specjalista z wizytami nie jest usuwany, tylko dezaktywowany - wizyty i karty pacjentów zostają przy nim.
+  function keepsBookings(room) {
+    return isClinic && room.booking_count > 0;
+  }
+
+  async function deactivateRoom(room) {
+    deletingRoom = true;
+    try {
+      if (room.is_active) await toggleRoomActive(room);
+    } finally {
+      deletingRoom = false;
+      confirmDeleteRoomId = null;
+    }
+  }
+
   async function confirmDeleteRoom(roomId) {
     if (!detailLocation) return;
     deletingRoom = true;
@@ -506,10 +576,21 @@
       const res = await fetch(`${API_BASE}/api/resources/${roomId}`, { method: "DELETE", credentials: "include" });
       if (res.ok) {
         detailLocation = { ...detailLocation, resources: detailLocation.resources.filter((room) => room.id !== roomId) };
+        roomActionError = "";
+        loadSpecialists();
+      } else if (res.status === 409 && isClinic) {
+        // Wizyta doszła po otwarciu strony (np. umówił ją asystent) - po odświeżeniu pojawia się ostrzeżenie.
+        await refreshDetail();
+        return;
+      } else {
+        roomActionError = "Nie udało się usunąć. Spróbuj ponownie.";
       }
+      confirmDeleteRoomId = null;
+    } catch {
+      roomActionError = "Nie udało się połączyć z serwerem.";
+      confirmDeleteRoomId = null;
     } finally {
       deletingRoom = false;
-      confirmDeleteRoomId = null;
     }
   }
 
@@ -564,7 +645,15 @@
           ...detailLocation,
           resources: detailLocation.resources.map((item) => (item.id === updated.id ? updated : item)),
         };
+        roomActionError = "";
+        loadSpecialists();
+      } else {
+        // 409: godziny pracy specjalisty kolidują z inną lokalizacją - komunikat z backendu jest po polsku.
+        const body = res.status === 409 ? await res.json().catch(() => ({})) : {};
+        roomActionError = typeof body.detail === "string" ? body.detail : "Nie udało się zmienić stanu. Spróbuj ponownie.";
       }
+    } catch {
+      roomActionError = "Nie udało się połączyć z serwerem.";
     } finally {
       togglingRoomId = null;
     }
@@ -584,11 +673,17 @@
     // Kontener może mieć jeszcze niepełny rozmiar tuż po pierwszym renderze.
     setTimeout(() => map?.invalidateSize(), 100);
 
-    loadLocations();
+    loadLocations().then(() => {
+      const initial = locations.find((location) => location.id === initialLocationId);
+      if (initial) return openDetail(initial);
+    }).catch(() => {});
   });
 
   onDestroy(() => {
+    // Przerywamy trwający przelot, a opóźnione wywołania (setTimeout) trafiają na map = null.
+    map?.stop();
     map?.remove();
+    map = null;
   });
 </script>
 
@@ -776,12 +871,23 @@
           resources={detailLocation.resources}
         />
 
-        <div class="detail-card rooms-card">
+        <div class="detail-card">
           <h3>{wholeMode ? "Pojemność i cena" : capitalize(venue.resource_plural)}</h3>
           {#if wholeMode}
             <p class="whole-hint">Rezerwuje się cały lokal - pokoje wyłączysz lub włączysz w konfiguratorze systemu.</p>
           {/if}
-          {#if editingRoomId !== null}
+          {#if roomActionError}<p class="add-room-error" role="alert">{roomActionError}</p>{/if}
+          {#if specialistsError}<p class="add-room-error" role="alert">{specialistsError}</p>{/if}
+          {#if isClinic && editingRoomId !== null && specialistById[editingRoom?.specialist_id]}
+            {#key editingRoomId}
+              <SpecialistEditor
+                specialist={specialistById[editingRoom.specialist_id]}
+                {locations}
+                onSaved={specialistSaved}
+                onCancel={cancelEditRoom}
+              />
+            {/key}
+          {:else if editingRoomId !== null}
             <div class="edit-room-form" transition:slide={{ duration: 250, easing: cubicInOut }}>
               {#if !wholeMode}
                 <div class="form-row">
@@ -864,18 +970,25 @@
           {:else}
           <div class="room-list">
             {#each detailLocation.resources as room (room.id)}
-              <div class="room-item" class:inactive={!room.is_active}>
+              <div class="room-item" class:inactive={!room.is_active} class:specialist={isClinic}>
                 {#if confirmDeleteRoomId === room.id}
-                  <div class="room-delete-overlay" transition:fade={{ duration: 180, easing: cubicInOut }}>
+                  <div class="room-delete-overlay" role="alertdialog" aria-label={`Usuwanie: ${room.name}`} transition:fade={{ duration: 180, easing: cubicInOut }}>
                     <span class="room-delete-blob" aria-hidden="true"></span>
-                    <p>Usunąć: {room.name}?</p>
+                    {#if keepsBookings(room)}
+                      <p class="warning">
+                        {room.name} ma zapisane wizyty ({room.booking_count}). Wizyty zostaną przy tej osobie, a ona
+                        będzie nieaktywna i asystent nie umówi do niej nowych.
+                      </p>
+                    {:else}
+                      <p>Usunąć: {room.name}?</p>
+                    {/if}
                     <div class="room-delete-overlay-actions">
                       <button class="room-delete-cancel" onclick={cancelDeleteRoom} disabled={deletingRoom}>
                         Anuluj
                       </button>
                       <button
                         class="room-delete-confirm"
-                        onclick={() => confirmDeleteRoom(room.id)}
+                        onclick={() => (keepsBookings(room) ? deactivateRoom(room) : confirmDeleteRoom(room.id))}
                         disabled={deletingRoom}
                       >
                         {deletingRoom ? "Usuwanie..." : "Potwierdź"}
@@ -890,6 +1003,10 @@
                     {#if resourceSummary(room)}<p>{resourceSummary(room)}</p>{/if}
                     {#if room.description}
                       <p class="room-amenities">{room.description}</p>
+                    {/if}
+                    {#if isClinic && specialistHours(room)}
+                      <p>{specialistHours(room)}</p>
+                      {#if otherPlaces(room)}<p>Także: {otherPlaces(room)}</p>{/if}
                     {/if}
                   </div>
                 </div>
@@ -925,7 +1042,13 @@
                     <i class="fa-solid fa-pen"></i>
                   </button>
                   {#if !wholeMode}
-                    <button class="room-delete-btn" onclick={() => requestDeleteRoom(room.id)} aria-label={`Usuń: ${room.name}`}>
+                    <button
+                      class="room-delete-btn"
+                      onclick={() => requestDeleteRoom(room.id)}
+                      disabled={keepsBookings(room) && !room.is_active}
+                      title={keepsBookings(room) && !room.is_active ? "Nieaktywny - zostaje ze względu na zapisane wizyty" : undefined}
+                      aria-label={`Usuń: ${room.name}`}
+                    >
                       <i class="fa-solid fa-trash"></i>
                     </button>
                   {/if}
@@ -946,7 +1069,16 @@
             {showAddRoomForm ? "Anuluj" : ADD_LABELS[venue.type]}
           </button>
 
-          {#if showAddRoomForm}
+          {#if showAddRoomForm && isClinic}
+            <div class="add-room-form" transition:slide={{ duration: 250, easing: cubicInOut }}>
+              <SpecialistEditor
+                {locations}
+                presetLocationId={detailLocation.id}
+                onSaved={specialistSaved}
+                onCancel={toggleAddRoomForm}
+              />
+            </div>
+          {:else if showAddRoomForm}
             <div class="add-room-form" transition:slide={{ duration: 250, easing: cubicInOut }}>
               <div class="form-row">
                 <label for="new-room-name">Nazwa</label>
@@ -1506,22 +1638,12 @@
     white-space: nowrap;
   }
 
-  .rooms-card {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
+  /* Bez własnego przewijania: przewija się cała kolumna (.detail-left), inaczej wysoka karta szczegółów
+     ściska listę do zera. */
   .room-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding-right: 4px;
   }
 
   .room-item {
@@ -1579,6 +1701,22 @@
     white-space: nowrap;
   }
 
+  /* Dłuższe ostrzeżenie: zawija się, a kafelek rośnie razem z nim. */
+  .room-delete-overlay p.warning {
+    flex: 1;
+    white-space: normal;
+  }
+
+  .room-item:has(p.warning) {
+    height: auto;
+    min-height: 132px;
+  }
+
+  .room-delete-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
   .room-delete-overlay-actions {
     position: relative;
     z-index: 1;
@@ -1628,6 +1766,12 @@
     align-items: center;
     gap: 12px;
     min-width: 0;
+  }
+
+  /* Godziny pracy bywają długie - kafelek rośnie razem z treścią. */
+  .room-item.specialist {
+    height: auto;
+    min-height: 92px;
   }
 
   .room-item-main > div {
@@ -1807,7 +1951,7 @@
     color: var(--pink);
   }
 
-  .room-delete-btn:hover {
+  .room-delete-btn:hover:not(:disabled) {
     background: rgba(220, 38, 38, 0.08);
     border-color: var(--danger);
     color: var(--danger);
@@ -2115,15 +2259,6 @@
       margin-top: 4px;
     }
 
-    .rooms-card {
-      overflow: visible;
-    }
-
-    .room-list {
-      overflow-y: visible;
-      padding-right: 0;
-    }
-
     /* Pokój: dane w pierwszej linii, status i akcje w drugiej. */
     .room-item {
       height: auto;
@@ -2131,6 +2266,25 @@
       align-items: stretch;
       gap: 10px;
       padding: 12px;
+    }
+
+    .room-item:has(p.warning) {
+      min-height: 176px;
+    }
+
+    .room-delete-overlay:has(p.warning) {
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .room-delete-overlay p.warning {
+      flex: none;
+    }
+
+    .room-delete-overlay:has(p.warning) .room-delete-overlay-actions {
+      justify-content: flex-end;
     }
 
     .room-item-actions {

@@ -40,6 +40,31 @@ export function hoursError(hours) {
   return "";
 }
 
+// Godziny pracy jednej osoby w kilku miejscach: entries = [{ name, hours }]. Ten sam warunek co w backendzie.
+export function hoursConflict(entries) {
+  for (const { key, label } of WEEKDAYS) {
+    const ranges = entries
+      .flatMap(({ name, hours }) => (hours[key] ?? []).map((range) => ({ ...range, name })))
+      .sort((a, b) => a.open.localeCompare(b.open) || a.close.localeCompare(b.close));
+    for (let i = 1; i < ranges.length; i++) {
+      if (ranges[i - 1].close > ranges[i].open) {
+        return `${label}: godziny pracy nakładają się w lokalizacjach „${ranges[i - 1].name}” i „${ranges[i].name}”.`;
+      }
+    }
+  }
+  return "";
+}
+
+// Krótki zapis w jednej linii, np. "pon 8:00–12:00, śr 14:00–18:00".
+const SHORT_DAYS = { mon: "pon", tue: "wt", wed: "śr", thu: "czw", fri: "pt", sat: "sob", sun: "niedz" };
+
+export function hoursLine(hours) {
+  const days = WEEKDAYS.filter(({ key }) => hours?.[key]?.length).map(
+    ({ key }) => `${SHORT_DAYS[key]} ${hours[key].map((r) => `${r.open.slice(0, 5)}–${r.close.slice(0, 5)}`).join(" i ")}`,
+  );
+  return days.join(", ") || "brak godzin";
+}
+
 export function hoursSummary(hours) {
   return WEEKDAYS.map(({ key, label }) => {
     const ranges = hours?.[key] ?? [];

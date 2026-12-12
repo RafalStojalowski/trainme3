@@ -3,8 +3,9 @@ import datetime
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm import object_session
 
-from app.core.business import business_text, load_location_details, load_profile, location_details_text
+from app.core.business import business_text, hours_text, load_location_details, load_profile, location_details_text
 from app.core.modules import KNOWLEDGE, RESERVATIONS, VENUES, Workspace, load_workspace, mode_resources
+from app.core.specialists import load_working_hours
 from app.core.venue_types import ACCOMMODATION, VENUE_TYPES_BY_KEY, VenueTypeDef
 from app.core.voice.context import DEFAULT_CONTEXT, load_context
 from app.models import Assistant, Location, User
@@ -69,7 +70,9 @@ def _resource_lines(location: Location, venue: VenueTypeDef) -> str:
             continue
         capacity = f": do {resource.capacity} os." if venue.uses_party_size else ""
         description = f", {resource.description}" if resource.description else ""
-        lines.append(f"  - {resource.name} (resource_id {resource.id}){capacity}{description}")
+        hours = load_working_hours(resource)
+        working = f"; przyjmuje tutaj: {hours_text(hours)}" if hours else ""
+        lines.append(f"  - {resource.name} (resource_id {resource.id}){capacity}{description}{working}")
     if venue.uses_services:
         names = {resource.id: resource.name for resource in location.resources if resource.is_active}
         for offering in location.offerings:

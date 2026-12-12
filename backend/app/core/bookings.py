@@ -121,7 +121,7 @@ def _check_kind(db: DbSession, user: User, payload) -> None:
         raise InvalidInputError("Booking kind does not match venue type")
 
 
-def _slot_request(db: DbSession, user: User, payload: SlotBookingWrite):
+def _slot_request(db: DbSession, user: User, payload: SlotBookingWrite, check_elsewhere: bool = True):
     workspace = workspace_for(db, user)
     venue_type = VENUE_TYPES_BY_KEY[workspace.venue_type]
     try:
@@ -136,6 +136,7 @@ def _slot_request(db: DbSession, user: User, payload: SlotBookingWrite):
             uses_party_size=venue_type.uses_party_size,
             uses_services=venue_type.uses_services,
             enforce_hours=False,
+            check_elsewhere=check_elsewhere,
         )
     except SlotError as error:
         raise ConflictError(str(error)) from None
@@ -208,7 +209,13 @@ def update_booking(db: DbSession, user: User, booking_id: int, payload: BookingW
 
     if payload.kind == "slot":
         guest_name, guest_phone = _guest_fields(payload)
-        request = _slot_request(db, user, payload)
+        # Potwierdzenie albo poprawka danych gościa nie zmienia terminu - wtedy nie blokujemy zapisu godzinami pracy.
+        moved = (booking.resource_id, booking.start_at, booking.offering_id) != (
+            payload.resource_id,
+            payload.start_at.replace(second=0, microsecond=0, tzinfo=None),
+            payload.offering_id,
+        )
+        request = _slot_request(db, user, payload, check_elsewhere=moved)
         overlap = Booking.overlapping(request.resource.id, request.start_at, request.end_at).where(
             Booking.id != booking.id
         )

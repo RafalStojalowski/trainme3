@@ -3,8 +3,9 @@
   import { hoursError, normalizeHours } from "./hours.js";
   import OpeningHoursEditor from "./OpeningHoursEditor.svelte";
   import ClosedDatesEditor from "./ClosedDatesEditor.svelte";
+  import SpecialistsCard from "./SpecialistsCard.svelte";
 
-  let { onBack } = $props();
+  let { onBack, onOpenLocation } = $props();
 
   let loading = $state(true);
   let loadError = $state("");
@@ -118,6 +119,10 @@
   {:else if loadError}
     <div class="form-error">{loadError}</div>
   {:else}
+    <!-- Poza formularzem: specjaliści mają własny zapis. -->
+    {#if meta.venue_type === "clinic" && onOpenLocation}
+      <SpecialistsCard {onOpenLocation} />
+    {/if}
     <form class="info-form" onsubmit={(event) => { event.preventDefault(); save(); }}>
       <section class="card">
         <h2>Firma i kontakt</h2>

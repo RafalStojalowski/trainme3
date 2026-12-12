@@ -90,6 +90,10 @@ class ResourceOut(BaseModel):
     # Tylko noclegi: po wymeldowaniu gościa, do czasu posprzątania - pokój nie przyjmie pobytu rozpoczynającego się teraz.
     needs_cleaning: bool = False
     current_booking: BookingOut | None = None
+    # Tylko gabinety: osoba, do której należy ten zasób.
+    specialist_id: int | None = None
+    # Wszystkie rezerwacje zasobu, także minione - od nich zależy ostrzeżenie przy usuwaniu specjalisty.
+    booking_count: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -120,6 +124,7 @@ class ResourceOption(BaseModel):
     name: str
     location_id: int
     location_name: str
+    description: str = ""
     is_active: bool = True
 
 
@@ -637,6 +642,36 @@ class OpeningHours(InputModel):
                 raise ValueError("Przedziały godzin w jednym dniu nie mogą się nakładać.")
             setattr(self, key, ranges)
         return self
+
+
+# --- Specjaliści (gabinety) ---
+
+
+class SpecialistPlacementWrite(InputModel):
+    location_id: DbId
+    # None = godziny jak w lokalizacji (tylko dla osoby przyjmującej w jednym miejscu).
+    working_hours: OpeningHours | None = None
+
+
+class SpecialistWrite(InputModel):
+    name: str = Field(min_length=1, max_length=255)
+    description: str = Field(default="", max_length=500)
+    placements: list[SpecialistPlacementWrite] = Field(min_length=1, max_length=50)
+
+
+class SpecialistPlacementOut(BaseModel):
+    resource_id: int
+    location_id: int
+    location_name: str
+    is_active: bool
+    working_hours: OpeningHours | None = None
+
+
+class SpecialistOut(BaseModel):
+    id: int
+    name: str
+    description: str
+    placements: list[SpecialistPlacementOut]
 
 
 class BusinessProfile(InputModel):

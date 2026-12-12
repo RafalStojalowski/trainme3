@@ -8,9 +8,9 @@ w godzinach otwarcia - rezerwacja musi się zmieścić w jednym przedziale otwar
 import datetime
 from dataclasses import dataclass
 
-from sqlalchemy import DateTime, Integer, String, insert, literal, select
+from sqlalchemy import DateTime, Integer, String, insert, literal, or_, select
 from sqlalchemy.orm import Session as DbSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from app.core.business import (
     booking_minutes_for,
@@ -20,6 +20,7 @@ from app.core.business import (
     opening_hours_for,
 )
 from app.core.modules import location_conditions
+from app.core.specialists import load_working_hours
 from app.core.venue_types import SLOT_STEP_MINUTES
 from app.models import Booking, Location, Offering, Resource
 from app.schemas import WEEKDAY_KEYS, BusinessProfile
@@ -60,6 +61,48 @@ def opening_ranges(
     ]
 
 
+def resource_ranges(
+    location_ranges: list[tuple[datetime.datetime, datetime.datetime]], resource: Resource, day: datetime.date
+) -> list[tuple[datetime.datetime, datetime.datetime]]:
+    """Kiedy zasób przyjmuje rezerwacje: godziny lokalu, a dla specjalisty z własnymi godzinami - część wspólna."""
+    hours = load_working_hours(resource)
+    if hours is None:
+        return location_ranges
+    common = []
+    for item in getattr(hours, WEEKDAY_KEYS[day.weekday()]):
+        start, end = datetime.datetime.combine(day, item.open), datetime.datetime.combine(day, item.close)
+        for range_start, range_end in location_ranges:
+            if max(start, range_start) < min(end, range_end):
+                common.append((max(start, range_start), min(end, range_end)))
+    return common
+
+
+def working_elsewhere(
+    db: DbSession, profile: BusinessProfile, resource: Resource, start_at: datetime.datetime, end_at: datetime.datetime
+) -> Location | None:
+    """Lokalizacja, w której specjalista ma wtedy godziny pracy (inna niż ta, której dotyczy rezerwacja)."""
+    if resource.specialist_id is None:
+        return None
+    rows = db.execute(
+        select(Resource, Location)
+        .join(Location, Resource.location_id == Location.id)
+        .where(
+            Resource.specialist_id == resource.specialist_id,
+            Resource.id != resource.id,
+            Resource.is_active.is_(True),
+        )
+    ).all()
+    day = start_at.date()
+    for other, location in rows:
+        hours = load_working_hours(other)
+        if hours is None or day in closed_dates_for(profile, load_location_details(location)):
+            continue
+        for item in getattr(hours, WEEKDAY_KEYS[day.weekday()]):
+            if datetime.datetime.combine(day, item.open) < end_at and datetime.datetime.combine(day, item.close) > start_at:
+                return location
+    return None
+
+
 def duration_minutes(profile: BusinessProfile, location: Location, offering: Offering | None) -> int:
     if offering is not None:
         return offering.duration_minutes
@@ -81,10 +124,14 @@ def _busy(db: DbSession, resource_ids: list[int], start: datetime.datetime, end:
     busy: dict[int, list[tuple[datetime.datetime, datetime.datetime]]] = {}
     if not resource_ids:
         return busy
+    booked = aliased(Resource)
     rows = db.execute(
-        select(Booking.resource_id, Booking.start_at, Booking.end_at).where(
-            Booking.resource_id.in_(resource_ids), Booking.start_at < end, Booking.end_at > start
-        )
+        select(Resource.id, Booking.start_at, Booking.end_at)
+        .select_from(Booking)
+        .join(booked, Booking.resource_id == booked.id)
+        # Specjalistę zajmują też jego wizyty w innych lokalizacjach.
+        .join(Resource, or_(Resource.id == booked.id, Resource.specialist_id == booked.specialist_id))
+        .where(Resource.id.in_(resource_ids), Booking.start_at < end, Booking.end_at > start)
     ).all()
     for resource_id, booking_start, booking_end in rows:
         busy.setdefault(resource_id, []).append((booking_start, booking_end))
@@ -116,13 +163,22 @@ def free_slots_for_day(
     step = datetime.timedelta(minutes=SLOT_STEP_MINUTES)
     busy = _busy(db, [r.id for r in resources], ranges[0][0], ranges[-1][1])
     now = _now()
+    available = {r.id: resource_ranges(ranges, r, day) for r in resources}
 
     slots = []
     for range_start, range_end in ranges:
         start = range_start
         while start + length <= range_end:
             if start >= now:
-                resource = next((r for r in resources if _is_free(busy.get(r.id, []), start, start + length)), None)
+                resource = next(
+                    (
+                        r
+                        for r in resources
+                        if any(a <= start and start + length <= b for a, b in available[r.id])
+                        and _is_free(busy.get(r.id, []), start, start + length)
+                    ),
+                    None,
+                )
                 if resource is not None:
                     slots.append((start, start + length, resource))
             start += step
@@ -164,9 +220,11 @@ def resolve_slot_request(
     uses_party_size: bool,
     uses_services: bool,
     enforce_hours: bool,
+    check_elsewhere: bool = True,
 ) -> SlotRequest:
     """Sprawdza rezerwację na godzinę. enforce_hours=True (asystent): termin w przyszłości i w godzinach
-    otwarcia. Właściciel może wpisać rezerwację o dowolnej porze - zna swój lokal najlepiej."""
+    otwarcia. Właściciel może wpisać rezerwację o dowolnej porze - zna swój lokal najlepiej. Wyjątek
+    (check_elsewhere): specjalisty nie da się umówić, gdy pracuje wtedy w innej lokalizacji."""
     row = db.execute(
         select(Resource, Location)
         .join(Location, Resource.location_id == Location.id)
@@ -211,6 +269,14 @@ def resolve_slot_request(
         ranges = opening_ranges(profile, location, start_at.date())
         if not any(range_start <= start_at and end_at <= range_end for range_start, range_end in ranges):
             raise SlotError("Lokal jest wtedy zamknięty albo rezerwacja nie zmieści się przed zamknięciem.")
+        available = resource_ranges(ranges, resource, start_at.date())
+        if not any(range_start <= start_at and end_at <= range_end for range_start, range_end in available):
+            raise SlotError(f"{resource.name} nie przyjmuje wtedy w tej lokalizacji.")
+
+    if check_elsewhere:
+        elsewhere = working_elsewhere(db, profile, resource, start_at, end_at)
+        if elsewhere is not None:
+            raise SlotError(f"{resource.name} pracuje wtedy w lokalizacji „{elsewhere.name}”.")
 
     return SlotRequest(resource, location, offering, start_at, end_at, party_size)
 

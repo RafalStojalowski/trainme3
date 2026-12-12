@@ -14,8 +14,14 @@ from app.core.modules import (
     workspace_for,
 )
 from app.core.room_state import rooms_needing_cleaning
+from app.core.specialists import (
+    check_placements,
+    delete_orphaned_specialist,
+    new_specialist_id,
+    sync_specialist_details,
+)
 from app.core.usage import ensure_client_usage
-from app.core.venue_types import VENUE_TYPES_BY_KEY
+from app.core.venue_types import CLINIC, VENUE_TYPES_BY_KEY
 from app.models import Booking, Location, Resource, RoomCleaning, User
 from app.schemas import (
     BookingOut,
@@ -78,7 +84,15 @@ def create_location(db: DbSession, user: User, payload: LocationCreate):
     venue_type = VENUE_TYPES_BY_KEY[workspace.venue_type]
     if venue_type.uses_services:
         # Punkt usługowy / gabinet bez stanowiska nie ma kalendarza ani wolnych terminów - zaczynamy od jednego.
-        db.add(Resource(location_id=location.id, name=f"{venue_type.resource_label[0].capitalize()} 1", capacity=1, price=0))
+        db.add(
+            Resource(
+                location_id=location.id,
+                name=f"{venue_type.resource_label[0].capitalize()} 1",
+                capacity=1,
+                price=0,
+                specialist_id=new_specialist_id(db, user) if workspace.venue_type == CLINIC else None,
+            )
+        )
     db.commit()
     db.refresh(location)
     return location
@@ -106,6 +120,8 @@ def _resource_out(resource: Resource) -> ResourceOut:
         description=resource.description,
         is_active=resource.is_active,
         current_booking=BookingOut.model_validate(current) if current else None,
+        specialist_id=resource.specialist_id,
+        booking_count=len(resource.bookings),
     )
 
 
@@ -160,6 +176,8 @@ def create_resource(db: DbSession, user: User, location_id: int, payload: Resour
         raise ConflictError("Lokale nie mają pokoi - włącz je w konfiguratorze.")
 
     resource = Resource(location_id=location.id, **payload.model_dump())
+    if location.venue_type == CLINIC:
+        resource.specialist_id = new_specialist_id(db, user)
     db.add(resource)
     db.commit()
     db.refresh(resource)
@@ -170,6 +188,7 @@ def update_resource(db: DbSession, user: User, resource_id: int, payload: Resour
     resource = get_owned_resource(db, user, resource_id)
     for field, value in payload.model_dump().items():
         setattr(resource, field, value)
+    sync_specialist_details(db, resource)
     db.commit()
     db.refresh(resource)
     return _resources_out(db, [resource])[0]
@@ -178,6 +197,9 @@ def update_resource(db: DbSession, user: User, resource_id: int, payload: Resour
 def set_resource_active(db: DbSession, user: User, resource_id: int, payload: ResourceActiveUpdate):
     """Dezaktywacja zostawia zasób i jego rezerwacje, ale chowa go przed asystentami i sprzątającymi."""
     resource = get_owned_resource(db, user, resource_id)
+    if payload.is_active and not resource.is_active and resource.specialist_id is not None:
+        # Godziny mogły się zmienić, gdy osoba była tu wyłączona.
+        check_placements(db, user, resource.specialist_id, include_resource_id=resource.id)
     resource.is_active = payload.is_active
     db.commit()
     db.refresh(resource)
@@ -204,7 +226,13 @@ def delete_resource(db: DbSession, user: User, resource_id: int) -> None:
     resource = get_owned_resource(db, user, resource_id)
     if resource.is_whole_location:
         raise ConflictError("Nie można usunąć całego lokalu.")
+    specialist_id = resource.specialist_id
+    if specialist_id is not None and resource.bookings:
+        # Usunięcie skasowałoby wizyty i karty pacjentów - specjalistę z wizytami można tylko dezaktywować.
+        raise ConflictError("Specialist has bookings")
     db.delete(resource)
+    db.flush()
+    delete_orphaned_specialist(db, specialist_id)
     db.commit()
 
 
@@ -212,7 +240,7 @@ def list_resources(db: DbSession, user: User):
     ensure_client_usage(db, user)
 
     rows = db.execute(
-        select(Resource.id, Resource.name, Location.id, Location.name, Resource.is_active)
+        select(Resource.id, Resource.name, Location.id, Location.name, Resource.description, Resource.is_active)
         .join(Location, Resource.location_id == Location.id)
         .where(*visible_location_conditions(db, user), resource_mode_condition(workspace_for(db, user)))
         .order_by(Location.name, Resource.name)
@@ -223,7 +251,8 @@ def list_resources(db: DbSession, user: User):
             name=resource_name,
             location_id=location_id,
             location_name=location_name,
+            description=description,
             is_active=is_active,
         )
-        for resource_id, resource_name, location_id, location_name, is_active in rows
+        for resource_id, resource_name, location_id, location_name, description, is_active in rows
     ]

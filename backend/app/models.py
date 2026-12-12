@@ -130,11 +130,21 @@ class Offering(Base):
     resources: Mapped[list["Resource"]] = relationship(secondary=offering_resources, order_by="Resource.id")
 
 
+class Specialist(Base):
+    """Osoba przyjmująca w gabinetach konta. Przypisania do lokalizacji to jej zasoby (Resource.specialist_id)."""
+
+    __tablename__ = "specialists"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+
+
 class Resource(Base):
     """To, co się rezerwuje: pokój, stolik, stanowisko albo specjalista - zależnie od typu lokali konta
     (app/core/venue_types.py)."""
 
     __tablename__ = "resources"
+    __table_args__ = (Index("uq_resources_specialist_location", "specialist_id", "location_id", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     location_id: Mapped[int] = mapped_column(ForeignKey("locations.id", ondelete="CASCADE"), index=True, nullable=False)
@@ -153,6 +163,10 @@ class Resource(Base):
     # Tylko noclegi: zasób „cały lokal” - rezerwacja na cały obiekt, gdy konto działa bez pokoi
     # (konfigurator, moduł „Lokale”). Każdy lokal noclegowy ma co najwyżej jeden taki zasób.
     is_whole_location: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
+    # Tylko gabinety: osoba, do której należy zasób. Ta sama osoba w kilku lokalizacjach to kilka zasobów.
+    specialist_id: Mapped[int | None] = mapped_column(ForeignKey("specialists.id"), nullable=True)
+    # Tylko gabinety, JSON (schemat OpeningHours): godziny pracy osoby w tej lokalizacji. NULL = jak w lokalizacji.
+    working_hours: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     bookings: Mapped[list["Booking"]] = relationship(cascade="all, delete-orphan", order_by="Booking.start_at")
 
@@ -212,6 +226,7 @@ class Booking(Base):
 
         Rezerwacja „całego lokalu” koliduje z każdą rezerwacją pokoju w tym lokalu i odwrotnie - dzięki temu
         przełączenie konta między trybem z pokojami i bez nich nigdy nie dopuści do podwójnej rezerwacji.
+        Tak samo kolidują ze sobą wizyty tego samego specjalisty w różnych lokalizacjach.
         resource_id może być liczbą albo kolumną zapytania zewnętrznego (np. Resource.id)."""
         booked = aliased(Resource)
         target = aliased(Resource)
@@ -226,13 +241,21 @@ class Booking(Base):
             .correlate_except(target)
             .exists()
         )
+        person = aliased(Resource)
+        same_specialist = (
+            select(person.id)
+            # specialist_id NULL nigdy nie jest równe NULL, więc zwykłych zasobów ten warunek nie łączy.
+            .where(person.id == resource_id, person.specialist_id == booked.specialist_id)
+            .correlate_except(person)
+            .exists()
+        )
         return (
             select(cls.id)
             .join(booked, cls.resource_id == booked.id)
             .where(
                 cls.start_at < end_at,
                 cls.end_at > start_at,
-                or_(cls.resource_id == resource_id, same_location_whole),
+                or_(cls.resource_id == resource_id, same_location_whole, same_specialist),
             )
         )
 

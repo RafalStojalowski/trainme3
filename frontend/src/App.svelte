@@ -88,10 +88,11 @@
 
   let view = $state(viewFromPath(window.location.pathname));
 
-  // Rekord wskazany w adresie (?call=12, ?booking=34) - działa też po odświeżeniu i przycisku „wstecz”.
+  // Rekord wskazany w adresie (?call=12, ?booking=34, ?location=5) - działa też po odświeżeniu i przycisku „wstecz”.
   function idsFromUrl() {
     const params = new URLSearchParams(window.location.search);
-    return { call: Number(params.get("call")) || null, booking: Number(params.get("booking")) || null };
+    const id = (name) => Number(params.get(name)) || null;
+    return { call: id("call"), booking: id("booking"), location: id("location") };
   }
 
   let urlIds = $state(idsFromUrl());
@@ -640,6 +641,7 @@
         onBack={goHome}
         cleaningEnabled={enabledModules.has("cleaning")}
         {venue}
+        initialLocationId={urlIds.location}
         onOpenBusinessInfo={() => navigate("businessInfo")}
       />
     {:else if user && activeView === "calendar"}
@@ -682,7 +684,10 @@
     {:else if user && activeView === "cleaningCalendar"}
       <CalendarPage cleaning onBack={goHome} />
     {:else if user && activeView === "businessInfo"}
-      <BusinessInfoPage onBack={goHome} />
+      <BusinessInfoPage
+        onBack={goHome}
+        onOpenLocation={enabledModules.has("venues") ? (id) => navigate("locations", `?location=${id}`) : null}
+      />
     {:else if user && activeView === "account"}
       <AccountPage {user} onBack={goHome} onUserUpdated={(updated) => (user = updated)} />
     {:else if user}
