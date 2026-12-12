@@ -1,6 +1,7 @@
 <script>
   import { tick } from "svelte";
   import { API_BASE } from "./api.js";
+  import OwnerOnly from "./OwnerOnly.svelte";
   import { DEFAULT_VENUE, bookingWhen } from "./venue.js";
 
   // onOpenPatientCard: tylko gabinety z włączonym modułem „Karta pacjenta”, w pozostałych kontach null.
@@ -314,10 +315,12 @@
                   <p class="summary-note">Ta rozmowa nie ma jeszcze podsumowania.</p>
                 {/if}
                 {#if actionError}<div class="error-box" role="alert">{actionError}</div>{/if}
-                <button type="button" class="btn-secondary" disabled={requesting} onclick={regenerate}>
-                  <i class="fa-solid fa-rotate-right" class:spinner={requesting}></i>
-                  {selected.summary_status === "missing" ? "Wygeneruj podsumowanie" : "Wygeneruj ponownie"}
-                </button>
+                <OwnerOnly full>
+                  <button type="button" class="btn-secondary" disabled={requesting} onclick={regenerate}>
+                    <i class="fa-solid fa-rotate-right" class:spinner={requesting}></i>
+                    {selected.summary_status === "missing" ? "Wygeneruj podsumowanie" : "Wygeneruj ponownie"}
+                  </button>
+                </OwnerOnly>
               {/if}
             </section>
 

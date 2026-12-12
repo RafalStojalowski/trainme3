@@ -16,8 +16,8 @@ from app.core.modules import (
     Workspace,
     ensure_whole_location_resources,
     load_workspace,
-    owner_id_for,
     save_module,
+    workspace_for,
 )
 from app.core.roles import MANAGER_ROLES
 from app.core.usage import ensure_client_usage
@@ -93,7 +93,7 @@ def _workspace_out(db: DbSession, user: User, workspace: Workspace) -> Workspace
 def get_workspace(db: DbSession, user: User):
     if user.role in MANAGER_ROLES:
         ensure_client_usage(db, user)
-    return _workspace_out(db, user, load_workspace(db, owner_id_for(user)))
+    return _workspace_out(db, user, workspace_for(db, user))
 
 
 def update_workspace(db: DbSession, user: User, payload: WorkspaceUpdate):

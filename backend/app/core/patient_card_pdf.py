@@ -84,7 +84,7 @@ def render_patient_card(card: PatientCardOut) -> bytes:
         [
             ("Termin", f"{visit.start_at:%d.%m.%Y, %H:%M}-{visit.end_at:%H:%M}"),
             ("Usługa", visit.service),
-            ("Specjalista", visit.specialist),
+            ("Lekarz", visit.specialist),
             ("Miejsce", visit.location),
         ],
     )
@@ -105,7 +105,7 @@ def render_patient_card(card: PatientCardOut) -> bytes:
     pdf.ln(18)
     pdf.set_font(FONT, size=8)
     pdf.set_text_color(100)
-    for label in ("Data i podpis pacjenta", "Data i podpis specjalisty"):
+    for label in ("Data i podpis pacjenta", "Data i podpis lekarza"):
         pdf.cell(70, 5, label, border="T", align="C")
         pdf.cell(pdf.epw - 140, 5, "")
     return bytes(pdf.output())

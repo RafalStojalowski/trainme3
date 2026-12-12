@@ -4,7 +4,7 @@ from fastapi import Depends, Request, Response
 from sqlalchemy.orm import Session as DbSession
 
 from app.config import settings
-from app.core import auth
+from app.core import auth, doctors
 from app.core.modules import ensure_module
 from app.core.roles import ADMINISTRATOR, CLEANING_ROLES, MANAGER_ROLES, SYSTEM_ADMIN
 from app.core.security import csrf_token_for
@@ -61,6 +61,12 @@ get_current_manager = require_roles(*MANAGER_ROLES)
 get_current_admin = require_roles(ADMINISTRATOR)
 get_current_cleaning_user = require_roles(*CLEANING_ROLES)
 get_current_system_admin = require_roles(SYSTEM_ADMIN)
+
+
+def get_current_viewer(current_user: User = Depends(get_current_user), db: DbSession = Depends(get_db)) -> User:
+    """Tylko do odczytów (GET): zwraca konto, którego dane wolno oglądać. Dla lekarza to konto właściciela
+    gabinetu, więc nie wolno użyć tej zależności w endpoincie, który cokolwiek zapisuje."""
+    return doctors.data_owner_for(db, current_user)
 
 
 def require_module(key: str):

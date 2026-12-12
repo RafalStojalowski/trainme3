@@ -41,9 +41,9 @@ class User(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc)
     )
-    # "administrator" | "client" | "room_cleaner" - patrz app/core/roles.py
+    # "administrator" | "client" | "room_cleaner" | "doctor" | "system_admin" - patrz app/core/roles.py
     role: Mapped[str] = mapped_column(String(20), nullable=False, server_default="client")
-    # Tylko dla room_cleaner: konto (klient lub administrator), którego obiekty sprząta.
+    # Tylko dla room_cleaner i doctor: konto (klient lub administrator), dla którego pracuje.
     employer_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -134,9 +134,13 @@ class Specialist(Base):
     """Osoba przyjmująca w gabinetach konta. Przypisania do lokalizacji to jej zasoby (Resource.specialist_id)."""
 
     __tablename__ = "specialists"
+    __table_args__ = (Index("uq_specialists_account_id", "account_id", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    # Konto lekarza (users.role = doctor), którym ta osoba się loguje. W bazie nie ma klucza obcego, więc przy usuwaniu
+    # konta lub zmianie roli trzeba wywołać unlink_account (app/core/specialists.py).
+    account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class Resource(Base):

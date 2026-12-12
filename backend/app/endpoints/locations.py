@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session as DbSession
 from app.core import locations
 from app.core.modules import CLEANING, VENUES
 from app.database import get_db
-from app.endpoints.deps import get_current_manager, require_module
+from app.endpoints.deps import get_current_manager, get_current_viewer, require_module
 from app.models import User
 from app.schemas import (
     LocationCreate,
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api", tags=["locations"])
 
 
 @router.get("/locations", response_model=list[LocationOut], dependencies=[Depends(require_module(VENUES))])
-def list_locations(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
+def list_locations(current_user: User = Depends(get_current_viewer), db: DbSession = Depends(get_db)):
     return locations.list_locations(db, current_user)
 
 
@@ -38,7 +38,7 @@ def create_location(
 @router.get("/locations/{location_id}", response_model=LocationDetailOut, dependencies=[Depends(require_module(VENUES))])
 def get_location_detail(
     location_id: PathId,
-    current_user: User = Depends(get_current_manager),
+    current_user: User = Depends(get_current_viewer),
     db: DbSession = Depends(get_db),
 ):
     return locations.get_location_detail(db, current_user, location_id)
@@ -115,5 +115,5 @@ def delete_resource(
 
 
 @router.get("/resources", response_model=list[ResourceOption], dependencies=[Depends(require_module(VENUES))])
-def list_resources(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
+def list_resources(current_user: User = Depends(get_current_viewer), db: DbSession = Depends(get_db)):
     return locations.list_resources(db, current_user)

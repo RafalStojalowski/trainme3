@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
 from app.core.errors import ForbiddenError
-from app.core.roles import ROOM_CLEANER
+from app.core.roles import DOCTOR, EMPLOYEE_ROLES
 from app.core.venue_types import ACCOMMODATION, CLINIC, VENUE_TYPES_BY_KEY
 from app.models import AccountModule, ClientUsage, Location, Resource, User
 from app.schemas import MAX_ASSISTANTS, MINUTES_PER_ASSISTANT, VenueType
@@ -144,8 +144,8 @@ class Workspace:
 
 
 def owner_id_for(user: User) -> int | None:
-    """Czyj system widzi użytkownik: sprzątający - pracodawcy, pozostali - własny."""
-    return user.employer_id if user.role == ROOM_CLEANER else user.id
+    """Czyj system widzi użytkownik: pracownik (sprzątający, lekarz) - pracodawcy, pozostali - własny."""
+    return user.employer_id if user.role in EMPLOYEE_ROLES else user.id
 
 
 def _parse(model: type[BaseModel], raw: str | None) -> BaseModel | None:
@@ -221,7 +221,11 @@ def load_workspace(db: DbSession, owner_id: int | None) -> Workspace:
 
 
 def workspace_for(db: DbSession, user: User) -> Workspace:
-    return load_workspace(db, owner_id_for(user))
+    workspace = load_workspace(db, owner_id_for(user))
+    # Konto lekarza działa tylko w systemie skonfigurowanym jako gabinet.
+    if user.role == DOCTOR and workspace.venue_type != CLINIC:
+        return Workspace(owner_id=None)
+    return workspace
 
 
 def save_module(db: DbSession, owner_id: int, key: str, enabled: bool, config: BaseModel | None = None) -> None:

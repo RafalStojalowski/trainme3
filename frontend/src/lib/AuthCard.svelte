@@ -2,6 +2,7 @@
   import { fly } from "svelte/transition";
   import { API_BASE } from "./api.js";
   import { passwordRules } from "./password.js";
+  import PasswordRules from "./PasswordRules.svelte";
 
   let { onLoggedIn, leaving = false, theme = "light", onToggleTheme } = $props();
 
@@ -340,14 +341,7 @@
                 autocomplete="new-password"
                 aria-describedby="register-password-rules"
               />
-              <ul class="password-rules" id="register-password-rules">
-                {#each rules as rule (rule.key)}
-                  <li class:ok={rule.ok}>
-                    <i class="{rule.ok ? 'fa-solid fa-circle-check' : 'fa-regular fa-circle'}" aria-hidden="true"></i>
-                    {rule.label}<span class="sr-only">{rule.ok ? " - spełnione" : " - niespełnione"}</span>
-                  </li>
-                {/each}
-              </ul>
+              <PasswordRules id="register-password-rules" {rules} />
             </div>
             <div class="form-field">
               <label for="register-confirm-password">Powtórz hasło</label>
@@ -617,38 +611,6 @@
     border-radius: 10px;
     font-size: 16px;
     transition: border-color 0.2s ease, box-shadow 0.25s ease;
-  }
-
-  .password-rules {
-    list-style: none;
-    margin: 10px 0 0;
-    padding: 0;
-    display: grid;
-    gap: 5px;
-    font-size: 13px;
-    color: var(--text-500);
-  }
-
-  .password-rules i {
-    width: 16px;
-    margin-right: 4px;
-  }
-
-  .password-rules li.ok {
-    color: var(--text-800);
-  }
-
-  .password-rules li.ok i {
-    color: var(--pink);
-  }
-
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
   }
 
   .field-input:focus {

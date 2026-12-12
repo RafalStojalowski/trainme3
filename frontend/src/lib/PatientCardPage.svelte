@@ -1,5 +1,6 @@
 <script>
   import { API_BASE } from "./api.js";
+  import OwnerOnly from "./OwnerOnly.svelte";
   import { formatDate } from "./format.js";
   import { timeOf } from "./venue.js";
 
@@ -241,9 +242,11 @@
               <i class="fa-solid fa-check"></i> {saving ? "Zapisywanie..." : "Zapisz"}
             </button>
           {:else}
-            <button type="button" class="btn-secondary" onclick={startEdit}>
-              <i class="fa-solid fa-pen"></i> Edytuj
-            </button>
+            <OwnerOnly>
+              <button type="button" class="btn-secondary" onclick={startEdit}>
+                <i class="fa-solid fa-pen"></i> Edytuj
+              </button>
+            </OwnerOnly>
             <button type="button" class="btn-primary" disabled={downloading} onclick={downloadPdf}>
               <i class="fa-solid fa-download"></i> {downloading ? "Przygotowywanie..." : "Pobierz PDF"}
             </button>
@@ -277,7 +280,7 @@
             <span class="label">Usługa</span>
             <span class="value" class:empty={!card.visit.service}>{card.visit.service ?? "Nie podano"}</span>
           </div>
-          <div class="row"><span class="label">Specjalista</span><span class="value">{card.visit.specialist}</span></div>
+          <div class="row"><span class="label">Lekarz</span><span class="value">{card.visit.specialist}</span></div>
           <div class="row"><span class="label">Miejsce</span><span class="value">{card.visit.location}</span></div>
           {#if form}<p class="hint">Dane wizyty pochodzą z rezerwacji - zmienisz je w zakładce Rezerwacje.</p>{/if}
         </section>

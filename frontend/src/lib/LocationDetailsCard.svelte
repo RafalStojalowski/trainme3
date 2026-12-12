@@ -1,6 +1,7 @@
 <script>
   import { slide } from "svelte/transition";
   import { API_BASE } from "./api.js";
+  import OwnerOnly from "./OwnerOnly.svelte";
   import { emptyHours, hoursError, hoursSummary, normalizeHours } from "./hours.js";
   import OpeningHoursEditor from "./OpeningHoursEditor.svelte";
   import ClosedDatesEditor from "./ClosedDatesEditor.svelte";
@@ -105,7 +106,9 @@
   <div class="card-head">
     <h3>Szczegóły lokalu</h3>
     {#if data && !editing}
-      <button type="button" class="btn-secondary" onclick={startEdit}><i class="fa-solid fa-pen"></i> Edytuj</button>
+      <OwnerOnly>
+        <button type="button" class="btn-secondary" onclick={startEdit}><i class="fa-solid fa-pen"></i> Edytuj</button>
+      </OwnerOnly>
     {/if}
   </div>
 
@@ -119,7 +122,7 @@
       <dd>
         {#if details.opening_hours === null}
           <span class="muted small">
-            Jak w <button type="button" class="link-btn" onclick={onOpenBusinessInfo}>głównych informacjach</button>
+            Jak w {#if onOpenBusinessInfo}<button type="button" class="link-btn" onclick={onOpenBusinessInfo}>głównych informacjach</button>{:else}głównych informacjach{/if}
           </span>
         {/if}
         <ul class="hours-list">

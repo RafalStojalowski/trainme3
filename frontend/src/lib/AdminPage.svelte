@@ -10,8 +10,12 @@
     { value: "administrator", label: "Administrator" },
     { value: "client", label: "Klient" },
     { value: "room_cleaner", label: "Serwis sprzątający" },
+    { value: "doctor", label: "Lekarz" },
   ];
   const roleLabel = Object.fromEntries(roleOptions.map((option) => [option.value, option.label]));
+
+  // Role pracowników - konto działa na danych pracodawcy.
+  const isEmployee = (role) => role === "room_cleaner" || role === "doctor";
 
   let users = $state([]);
   let stats = $state(null);
@@ -59,8 +63,8 @@
     return users.filter((u) => u.role === role).length;
   }
 
-  // Pracodawcą sprzątającego może być klient albo administrator.
-  let employerOptions = $derived(users.filter((u) => u.role !== "room_cleaner" && u.id !== editingId));
+  // Pracodawcą może być klient albo administrator.
+  let employerOptions = $derived(users.filter((u) => !isEmployee(u.role) && u.id !== editingId));
 
   function formatDate(iso) {
     if (!iso) return "–";
@@ -114,7 +118,7 @@
     const payload = {
       full_name: form.full_name.trim(),
       role: form.role,
-      employer_id: form.role === "room_cleaner" && form.employer_id !== "" ? Number(form.employer_id) : null,
+      employer_id: isEmployee(form.role) && form.employer_id !== "" ? Number(form.employer_id) : null,
     };
     if (form.password) payload.password = form.password;
     if (editingId === null) payload.email = form.email.trim();
@@ -228,7 +232,7 @@
             <tr>
               <th>Użytkownik</th>
               <th>Rola</th>
-              <th>Sprząta dla</th>
+              <th>Pracuje dla</th>
               <th>Obiekty</th>
               <th>Utworzono</th>
               <th aria-label="Akcje"></th>
@@ -245,8 +249,8 @@
                   <span class="user-email">{u.email}</span>
                 </td>
                 <td><span class="role-badge role-{u.role}">{roleLabel[u.role] ?? u.role}</span></td>
-                <td data-label="Sprząta dla">
-                  {#if u.role !== "room_cleaner"}
+                <td data-label="Pracuje dla">
+                  {#if !isEmployee(u.role)}
                     <span class="muted">–</span>
                   {:else if u.employer_name}
                     {capitalizeName(u.employer_name)}
@@ -254,7 +258,7 @@
                     <span class="warning-text"><i class="fa-solid fa-triangle-exclamation"></i> Nie przypisano</span>
                   {/if}
                 </td>
-                <td data-label="Obiekty">{u.role === "room_cleaner" ? "–" : u.location_count}</td>
+                <td data-label="Obiekty">{isEmployee(u.role) ? "–" : u.location_count}</td>
                 <td data-label="Utworzono">{formatDate(u.created_at)}</td>
                 <td class="actions">
                   <button type="button" class="icon-btn" onclick={() => openEditForm(u)} aria-label={`Edytuj ${u.email}`}>
@@ -329,16 +333,20 @@
         {/if}
       </div>
 
-      {#if form.role === "room_cleaner"}
+      {#if isEmployee(form.role)}
         <div class="form-field">
-          <label for="admin-employer">Sprząta obiekty użytkownika</label>
+          <label for="admin-employer">{form.role === "doctor" ? "Lekarz w gabinecie użytkownika" : "Sprząta obiekty użytkownika"}</label>
           <select id="admin-employer" class="field-input" bind:value={form.employer_id}>
             <option value="">– nie przypisano –</option>
             {#each employerOptions as option (option.id)}
               <option value={option.id}>{capitalizeName(option.full_name) || option.email} ({option.email})</option>
             {/each}
           </select>
-          <span class="field-hint">Sprzątający widzi pokoje tylko w obiektach tego konta.</span>
+          <span class="field-hint">
+            {form.role === "doctor"
+              ? "Lekarz przegląda dane tego konta bez możliwości zmian. Działa tylko, gdy konto jest skonfigurowane jako gabinet."
+              : "Sprzątający widzi pokoje tylko w obiektach tego konta."}
+          </span>
         </div>
       {/if}
 
@@ -634,6 +642,7 @@
     color: var(--on-strong);
   }
 
+  .role-doctor,
   .role-room_cleaner {
     background: var(--pink-soft);
     color: var(--pink-text);

@@ -1,6 +1,7 @@
 <script>
   import { slide } from "svelte/transition";
   import { API_BASE } from "./api.js";
+  import OwnerOnly from "./OwnerOnly.svelte";
 
   // Usługi lokalu (punkty usługowe, gabinety): nazwa, czas trwania, cena i kto je wykonuje.
   let { locationId, resources = [], venue } = $props();
@@ -126,7 +127,9 @@
   <div class="head">
     <h4>Usługi</h4>
     {#if editingId === null}
-      <button type="button" class="btn-secondary" onclick={startNew}><i class="fa-solid fa-plus"></i> Dodaj usługę</button>
+      <OwnerOnly>
+        <button type="button" class="btn-secondary" onclick={startNew}><i class="fa-solid fa-plus"></i> Dodaj usługę</button>
+      </OwnerOnly>
     {/if}
   </div>
   <p class="muted small">Asystent umawia tylko usługi z tej listy - czas trwania wyznacza długość wizyty.</p>
@@ -194,12 +197,14 @@
               </span>
             </div>
             <div class="item-actions">
-              <button type="button" class="icon-btn" onclick={() => startEdit(offering)} aria-label={`Edytuj: ${offering.name}`}>
-                <i class="fa-solid fa-pen"></i>
-              </button>
-              <button type="button" class="icon-btn" onclick={() => remove(offering)} aria-label={`Usuń: ${offering.name}`}>
-                <i class="fa-solid fa-trash"></i>
-              </button>
+              <OwnerOnly>
+                <button type="button" class="icon-btn" onclick={() => startEdit(offering)} aria-label={`Edytuj: ${offering.name}`}>
+                  <i class="fa-solid fa-pen"></i>
+                </button>
+                <button type="button" class="icon-btn" onclick={() => remove(offering)} aria-label={`Usuń: ${offering.name}`}>
+                  <i class="fa-solid fa-trash"></i>
+                </button>
+              </OwnerOnly>
             </div>
           </li>
         {/each}

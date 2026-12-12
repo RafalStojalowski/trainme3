@@ -3,14 +3,28 @@
   import { hoursError, normalizeHours } from "./hours.js";
   import OpeningHoursEditor from "./OpeningHoursEditor.svelte";
   import ClosedDatesEditor from "./ClosedDatesEditor.svelte";
+  import { guardUnsavedChanges } from "./leaveGuard.js";
   import SpecialistsCard from "./SpecialistsCard.svelte";
 
-  let { onBack, onOpenLocation } = $props();
+  let { onBack, onOpenLocation, onAddDoctor } = $props();
 
   let loading = $state(true);
   let loadError = $state("");
   let meta = $state(null); // { booking_unit, hours_label, venue_type }
   let form = $state(null);
+  // Stan ostatnio wczytany lub zapisany - do wykrycia niezapisanych zmian.
+  let savedForm = $state("");
+  let doctorDirty = $state(false);
+  let formDirty = $derived(!!form && JSON.stringify(form) !== savedForm);
+  let dirty = $derived(formDirty || doctorDirty);
+
+  $effect(() => guardUnsavedChanges(() => dirty));
+
+  // Zamknięcie karty i odświeżenie strony: przeglądarka pokazuje wtedy własny komunikat.
+  function warnBeforeUnload(event) {
+    if (dirty) event.preventDefault();
+  }
+
   let saving = $state(false);
   let formError = $state("");
   let savedFlash = $state(false);
@@ -32,6 +46,7 @@
   function apply(data) {
     meta = { booking_unit: data.booking_unit, hours_label: data.hours_label, venue_type: data.venue_type };
     form = toForm(data.profile);
+    savedForm = JSON.stringify(form);
   }
 
   async function load() {
@@ -103,6 +118,8 @@
   }
 </script>
 
+<svelte:window onbeforeunload={warnBeforeUnload} />
+
 <div class="info-page">
   <button class="back-link" onclick={onBack}><i class="fa-solid fa-arrow-left"></i> Wróć do panelu</button>
 
@@ -121,7 +138,7 @@
   {:else}
     <!-- Poza formularzem: specjaliści mają własny zapis. -->
     {#if meta.venue_type === "clinic" && onOpenLocation}
-      <SpecialistsCard {onOpenLocation} />
+      <SpecialistsCard {onOpenLocation} {onAddDoctor} bind:dirty={doctorDirty} />
     {/if}
     <form class="info-form" onsubmit={(event) => { event.preventDefault(); save(); }}>
       <section class="card">
@@ -175,6 +192,7 @@
       <div class="actions">
         <button type="submit" class="btn-primary" disabled={saving}>{saving ? "Zapisywanie..." : "Zapisz"}</button>
         {#if savedFlash}<span class="saved"><i class="fa-solid fa-circle-check"></i> Zapisano.</span>{/if}
+        {#if formDirty && !saving}<span class="muted small">Masz niezapisane zmiany.</span>{/if}
       </div>
     </form>
   {/if}

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session as DbSession
 from app.core import patient_cards
 from app.core.modules import PATIENT_CARDS
 from app.database import get_db
-from app.endpoints.deps import get_current_manager, require_module
+from app.endpoints.deps import get_current_manager, get_current_viewer, require_module
 from app.models import User
 from app.schemas import PatientCardOut, PatientCardWrite, PathId
 
@@ -16,7 +16,7 @@ router = APIRouter(
 @router.get("/{booking_id}", response_model=PatientCardOut)
 def get_patient_card(
     booking_id: PathId,
-    current_user: User = Depends(get_current_manager),
+    current_user: User = Depends(get_current_viewer),
     db: DbSession = Depends(get_db),
 ):
     return patient_cards.get_patient_card(db, current_user, booking_id)
@@ -35,7 +35,7 @@ def save_patient_card(
 @router.get("/{booking_id}/pdf")
 def get_patient_card_pdf(
     booking_id: PathId,
-    current_user: User = Depends(get_current_manager),
+    current_user: User = Depends(get_current_viewer),
     db: DbSession = Depends(get_db),
 ):
     return Response(

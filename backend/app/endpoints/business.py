@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session as DbSession
 from app.core import business
 from app.core.modules import VENUES
 from app.database import get_db
-from app.endpoints.deps import get_current_manager, require_module
+from app.endpoints.deps import get_current_manager, get_current_viewer, require_module
 from app.models import User
 from app.schemas import BusinessProfile, BusinessProfileOut, LocationDetails, LocationDetailsOut, PathId
 
@@ -32,7 +32,7 @@ def update_business_profile(
 )
 def get_location_details(
     location_id: PathId,
-    current_user: User = Depends(get_current_manager),
+    current_user: User = Depends(get_current_viewer),
     db: DbSession = Depends(get_db),
 ):
     return business.get_location_details(db, current_user, location_id)

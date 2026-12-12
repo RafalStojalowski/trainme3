@@ -7,6 +7,7 @@
   import L from "leaflet";
   import "leaflet/dist/leaflet.css";
   import { API_BASE } from "./api.js";
+  import OwnerOnly from "./OwnerOnly.svelte";
   import { capitalizeName } from "./format.js";
   import { hoursLine } from "./hours.js";
   import SpecialistEditor from "./SpecialistEditor.svelte";
@@ -14,7 +15,7 @@
 
   const LAYOUT_TRANSITION_MS = 500;
 
-  let { onBack, cleaningEnabled = true, onOpenBusinessInfo, venue = DEFAULT_VENUE, initialLocationId = null } = $props();
+  let { onBack, cleaningEnabled = true, onOpenBusinessInfo, onAddDoctor, venue = DEFAULT_VENUE, initialLocationId = null } = $props();
 
   // Słownictwo i pola zasobów zależne od typu lokali konta.
   const NAME_PLACEHOLDERS = {
@@ -27,7 +28,7 @@
     accommodation: "Dodaj pokój",
     restaurant: "Dodaj stolik",
     service_point: "Dodaj stanowisko",
-    clinic: "Dodaj specjalistę",
+    clinic: "Dodaj lekarza",
   };
   let isAccommodation = $derived(venue.type === "accommodation");
   // Noclegi bez pokoi (konfigurator): lokal ma jeden zasób „Cały lokal” - edytujemy tylko jego pojemność i cenę.
@@ -45,7 +46,7 @@
       specialists = await res.json();
       specialistsError = "";
     } catch {
-      specialistsError = "Nie udało się wczytać godzin pracy specjalistów. Odśwież stronę.";
+      specialistsError = "Nie udało się wczytać godzin pracy lekarzy. Odśwież stronę.";
     }
   }
 
@@ -67,7 +68,6 @@
   }
 
   async function specialistSaved() {
-    showAddRoomForm = false;
     editingRoomId = null;
     try {
       await refreshDetail();
@@ -554,9 +554,9 @@
     confirmDeleteRoomId = null;
   }
 
-  // Specjalista z wizytami nie jest usuwany, tylko dezaktywowany - wizyty i karty pacjentów zostają przy nim.
+  // Pokój, stolik, stanowisko albo specjalista z rezerwacjami nie jest usuwany, tylko dezaktywowany.
   function keepsBookings(room) {
-    return isClinic && room.booking_count > 0;
+    return room.booking_count > 0;
   }
 
   async function deactivateRoom(room) {
@@ -578,8 +578,8 @@
         detailLocation = { ...detailLocation, resources: detailLocation.resources.filter((room) => room.id !== roomId) };
         roomActionError = "";
         loadSpecialists();
-      } else if (res.status === 409 && isClinic) {
-        // Wizyta doszła po otwarciu strony (np. umówił ją asystent) - po odświeżeniu pojawia się ostrzeżenie.
+      } else if (res.status === 409) {
+        // Rezerwacja doszła po otwarciu strony (np. przyjął ją asystent) - po odświeżeniu pojawia się ostrzeżenie.
         await refreshDetail();
         return;
       } else {
@@ -703,10 +703,12 @@
     </button>
   {:else}
     <div class="list-actions-row">
-      <button class="add-location-toggle" onclick={toggleAddLocationPanel}>
-        <i class="fa-solid {showAddLocationPanel ? 'fa-xmark' : 'fa-plus'}"></i>
-        {showAddLocationPanel ? "Anuluj" : "Dodaj lokalizację"}
-      </button>
+      <OwnerOnly>
+        <button class="add-location-toggle" onclick={toggleAddLocationPanel}>
+          <i class="fa-solid {showAddLocationPanel ? 'fa-xmark' : 'fa-plus'}"></i>
+          {showAddLocationPanel ? "Anuluj" : "Dodaj lokalizację"}
+        </button>
+      </OwnerOnly>
     </div>
   {/if}
 
@@ -839,9 +841,11 @@
                       <p>{location.address}</p>
                     </div>
                   </button>
-                  <button class="room-edit-btn" onclick={() => startEditLocationDetails(location)} aria-label="Edytuj lokalizację">
-                    <i class="fa-solid fa-pen"></i>
-                  </button>
+                  <OwnerOnly>
+                    <button class="room-edit-btn" onclick={() => startEditLocationDetails(location)} aria-label="Edytuj lokalizację">
+                      <i class="fa-solid fa-pen"></i>
+                    </button>
+                  </OwnerOnly>
                   <button class="details-btn" onclick={() => openDetail(location)}>
                     Szczegóły <i class="fa-solid fa-chevron-right"></i>
                   </button>
@@ -976,8 +980,13 @@
                     <span class="room-delete-blob" aria-hidden="true"></span>
                     {#if keepsBookings(room)}
                       <p class="warning">
-                        {room.name} ma zapisane wizyty ({room.booking_count}). Wizyty zostaną przy tej osobie, a ona
-                        będzie nieaktywna i asystent nie umówi do niej nowych.
+                        {#if isClinic}
+                          {room.name} ma zapisane wizyty ({room.booking_count}). Wizyty zostaną przy tej osobie, a ona
+                          będzie nieaktywna i asystent nie umówi do niej nowych.
+                        {:else}
+                          {room.name} ma zapisane rezerwacje ({room.booking_count}). Zostaną zachowane, a
+                          {venue.resource_singular} przejdzie w stan nieaktywny i asystent nie przyjmie tu nowych rezerwacji.
+                        {/if}
                       </p>
                     {:else}
                       <p>Usunąć: {room.name}?</p>
@@ -1026,32 +1035,34 @@
                       <i class="fa-solid fa-broom"></i> Do sprzątania
                     </span>
                   {/if}
-                  <button
-                    class="room-edit-btn"
-                    class:room-power-off={!room.is_active}
-                    onclick={() => toggleRoomActive(room)}
-                    disabled={togglingRoomId === room.id}
-                    title={room.is_active
-                      ? "Dezaktywuj (ukryj przed asystentami)"
-                      : "Aktywuj"}
-                    aria-label={room.is_active ? `Dezaktywuj: ${room.name}` : `Aktywuj: ${room.name}`}
-                  >
-                    <i class="fa-solid fa-power-off"></i>
-                  </button>
-                  <button class="room-edit-btn" onclick={() => startEditRoom(room)} aria-label={`Edytuj: ${room.name}`}>
-                    <i class="fa-solid fa-pen"></i>
-                  </button>
-                  {#if !wholeMode}
+                  <OwnerOnly>
                     <button
-                      class="room-delete-btn"
-                      onclick={() => requestDeleteRoom(room.id)}
-                      disabled={keepsBookings(room) && !room.is_active}
-                      title={keepsBookings(room) && !room.is_active ? "Nieaktywny - zostaje ze względu na zapisane wizyty" : undefined}
-                      aria-label={`Usuń: ${room.name}`}
+                      class="room-edit-btn"
+                      class:room-power-off={!room.is_active}
+                      onclick={() => toggleRoomActive(room)}
+                      disabled={togglingRoomId === room.id}
+                      title={room.is_active
+                        ? "Dezaktywuj (ukryj przed asystentami)"
+                        : "Aktywuj"}
+                      aria-label={room.is_active ? `Dezaktywuj: ${room.name}` : `Aktywuj: ${room.name}`}
                     >
-                      <i class="fa-solid fa-trash"></i>
+                      <i class="fa-solid fa-power-off"></i>
                     </button>
-                  {/if}
+                    <button class="room-edit-btn" onclick={() => startEditRoom(room)} aria-label={`Edytuj: ${room.name}`}>
+                      <i class="fa-solid fa-pen"></i>
+                    </button>
+                    {#if !wholeMode}
+                      <button
+                        class="room-delete-btn"
+                        onclick={() => requestDeleteRoom(room.id)}
+                        disabled={keepsBookings(room) && !room.is_active}
+                        title={keepsBookings(room) && !room.is_active ? `Nieaktywny - zostaje ze względu na zapisane ${isClinic ? "wizyty" : "rezerwacje"}` : undefined}
+                        aria-label={`Usuń: ${room.name}`}
+                      >
+                        <i class="fa-solid fa-trash"></i>
+                      </button>
+                    {/if}
+                  </OwnerOnly>
                 </div>
               </div>
             {/each}
@@ -1064,21 +1075,14 @@
 
         {#if !wholeMode}
         <div class="detail-card add-room-card">
-          <button class="add-room-toggle" onclick={toggleAddRoomForm}>
-            <i class="fa-solid {showAddRoomForm ? 'fa-minus' : 'fa-plus'}"></i>
-            {showAddRoomForm ? "Anuluj" : ADD_LABELS[venue.type]}
-          </button>
+          <OwnerOnly full>
+            <button class="add-room-toggle" onclick={() => (isClinic ? onAddDoctor(detailLocation.id) : toggleAddRoomForm())}>
+              <i class="fa-solid {showAddRoomForm ? 'fa-minus' : 'fa-plus'}"></i>
+              {showAddRoomForm ? "Anuluj" : ADD_LABELS[venue.type]}
+            </button>
+          </OwnerOnly>
 
-          {#if showAddRoomForm && isClinic}
-            <div class="add-room-form" transition:slide={{ duration: 250, easing: cubicInOut }}>
-              <SpecialistEditor
-                {locations}
-                presetLocationId={detailLocation.id}
-                onSaved={specialistSaved}
-                onCancel={toggleAddRoomForm}
-              />
-            </div>
-          {:else if showAddRoomForm}
+          {#if showAddRoomForm}
             <div class="add-room-form" transition:slide={{ duration: 250, easing: cubicInOut }}>
               <div class="form-row">
                 <label for="new-room-name">Nazwa</label>

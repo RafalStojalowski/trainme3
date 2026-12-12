@@ -25,6 +25,7 @@ from app.endpoints import (
     cleaning,
     demo,
     demo_voice,
+    doctors,
     locations,
     offerings,
     patient_cards,
@@ -87,6 +88,7 @@ app.include_router(workspace.router)
 app.include_router(business.router)
 app.include_router(offerings.router)
 app.include_router(specialists.router)
+app.include_router(doctors.router)
 app.include_router(demo.router)
 app.include_router(demo_voice.router)
 app.include_router(demo.admin_router)

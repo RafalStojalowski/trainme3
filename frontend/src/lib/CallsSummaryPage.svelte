@@ -1,6 +1,7 @@
 <script>
   import { tick } from "svelte";
   import { API_BASE } from "./api.js";
+  import OwnerOnly from "./OwnerOnly.svelte";
   import BookingFields from "./BookingFields.svelte";
   import {
     DEFAULT_VENUE,
@@ -548,55 +549,57 @@
           <div class="pane-scroll summary-scroll">
             {#each selectedCall.bookings as reservation (reservation.id)}
               {#if forms[reservation.id]}
-                <div class="reservation-card" class:pending={reservation.status === "pending"}>
-                  <div class="reservation-card-top">
-                    <span class="eyebrow">Rezerwacja #{reservation.id}</span>
-                    {#if reservation.status === "pending"}
-                      <span class="tag tag-pending">czeka na potwierdzenie</span>
-                    {:else}
-                      <span class="tag tag-confirmed"><i class="fa-solid fa-check"></i> potwierdzona</span>
-                    {/if}
-                  </div>
-
-                  {@render reservationFields(reservation.id)}
-
-                  {#if savedKey === reservation.id}
-                    <div class="form-success">
-                      {reservation.status === "confirmed" ? "Zapisano – rezerwacja jest potwierdzona." : "Zapisano."}
+                <OwnerOnly panel>
+                  <div class="reservation-card" class:pending={reservation.status === "pending"}>
+                    <div class="reservation-card-top">
+                      <span class="eyebrow">Rezerwacja #{reservation.id}</span>
+                      {#if reservation.status === "pending"}
+                        <span class="tag tag-pending">czeka na potwierdzenie</span>
+                      {:else}
+                        <span class="tag tag-confirmed"><i class="fa-solid fa-check"></i> potwierdzona</span>
+                      {/if}
                     </div>
-                  {/if}
 
-                  <div class="form-actions">
-                    {#if reservation.status === "pending"}
-                      <button
-                        type="button"
-                        class="btn-primary"
-                        disabled={busyKey === reservation.id}
-                        onclick={() => confirmReservation(reservation)}
-                      >
-                        <i class="fa-solid fa-check"></i>
-                        {busyKey === reservation.id ? "Zapisywanie..." : "Potwierdź rezerwację"}
-                      </button>
-                      <button
-                        type="button"
-                        class="btn-secondary btn-danger"
-                        disabled={busyKey === reservation.id}
-                        onclick={() => rejectReservation(reservation)}
-                      >
-                        Odrzuć
-                      </button>
-                    {:else}
-                      <button
-                        type="button"
-                        class="btn-secondary"
-                        disabled={busyKey === reservation.id}
-                        onclick={() => saveReservation(reservation)}
-                      >
-                        {busyKey === reservation.id ? "Zapisywanie..." : "Zapisz zmiany"}
-                      </button>
+                    {@render reservationFields(reservation.id)}
+
+                    {#if savedKey === reservation.id}
+                      <div class="form-success">
+                        {reservation.status === "confirmed" ? "Zapisano – rezerwacja jest potwierdzona." : "Zapisano."}
+                      </div>
                     {/if}
+
+                    <div class="form-actions">
+                      {#if reservation.status === "pending"}
+                        <button
+                          type="button"
+                          class="btn-primary"
+                          disabled={busyKey === reservation.id}
+                          onclick={() => confirmReservation(reservation)}
+                        >
+                          <i class="fa-solid fa-check"></i>
+                          {busyKey === reservation.id ? "Zapisywanie..." : "Potwierdź rezerwację"}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-secondary btn-danger"
+                          disabled={busyKey === reservation.id}
+                          onclick={() => rejectReservation(reservation)}
+                        >
+                          Odrzuć
+                        </button>
+                      {:else}
+                        <button
+                          type="button"
+                          class="btn-secondary"
+                          disabled={busyKey === reservation.id}
+                          onclick={() => saveReservation(reservation)}
+                        >
+                          {busyKey === reservation.id ? "Zapisywanie..." : "Zapisz zmiany"}
+                        </button>
+                      {/if}
+                    </div>
                   </div>
-                </div>
+                </OwnerOnly>
               {/if}
             {/each}
 
@@ -620,9 +623,11 @@
                   <p>W tej rozmowie asystent nie przyjął rezerwacji.</p>
                 </div>
               {/if}
-              <button type="button" class="btn-dashed" onclick={startNewReservation} disabled={rooms.length === 0}>
-                <i class="fa-solid fa-plus"></i> Dodaj rezerwację z tej rozmowy
-              </button>
+              <OwnerOnly full>
+                <button type="button" class="btn-dashed" onclick={startNewReservation} disabled={rooms.length === 0}>
+                  <i class="fa-solid fa-plus"></i> Dodaj rezerwację z tej rozmowy
+                </button>
+              </OwnerOnly>
             {/if}
           </div>
         </aside>

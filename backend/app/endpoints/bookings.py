@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session as DbSession
 from app.core import bookings
 from app.core.modules import RESERVATIONS
 from app.database import get_db
-from app.endpoints.deps import get_current_manager, require_module
+from app.endpoints.deps import get_current_manager, get_current_viewer, require_module
 from app.models import User
 from app.schemas import MAX_DB_ID, BookingDetailOut, BookingWrite, FreeSlotOut, PathId
 
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api", tags=["bookings"])
 
 
 @router.get("/bookings", response_model=list[BookingDetailOut], dependencies=[Depends(require_module(RESERVATIONS))])
-def list_bookings(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
+def list_bookings(current_user: User = Depends(get_current_viewer), db: DbSession = Depends(get_db)):
     return bookings.list_bookings(db, current_user)
 
 
@@ -78,7 +78,7 @@ def list_free_slots(
     party_size: int | None = Query(default=None, ge=1, le=50),
     offering_id: int | None = Query(default=None, ge=1, le=MAX_DB_ID),
     resource_id: int | None = Query(default=None, ge=1, le=MAX_DB_ID),
-    current_user: User = Depends(get_current_manager),
+    current_user: User = Depends(get_current_viewer),
     db: DbSession = Depends(get_db),
 ):
     return bookings.list_free_slots(db, current_user, location_id, day, party_size, offering_id, resource_id)

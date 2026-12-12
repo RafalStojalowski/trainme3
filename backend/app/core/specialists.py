@@ -9,7 +9,7 @@ każdego innego zasobu. Zasoby tej samej osoby łączy specialist_id. Pilnujemy 
 import datetime
 
 from pydantic import ValidationError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session as DbSession
 
 from app.core.errors import ConflictError, InvalidInputError, NotFoundError
@@ -44,7 +44,7 @@ def load_working_hours(resource: Resource) -> OpeningHours | None:
 
 def ensure_clinic(db: DbSession, user: User) -> None:
     if workspace_for(db, user).venue_type != CLINIC:
-        raise ConflictError("Specjaliści są dostępni tylko dla gabinetów.")
+        raise ConflictError("Lekarze są dostępni tylko dla gabinetów.")
 
 
 def _placements(db: DbSession, user: User, specialist_id: int | None = None) -> list[tuple[Resource, Location]]:
@@ -89,7 +89,7 @@ def list_specialists(db: DbSession, user: User) -> list[SpecialistOut]:
     )
 
 
-def _get_owned_specialist(db: DbSession, user: User, specialist_id: int) -> tuple[Specialist, list]:
+def get_owned_specialist(db: DbSession, user: User, specialist_id: int) -> tuple[Specialist, list]:
     specialist = db.scalar(select(Specialist).where(Specialist.id == specialist_id, Specialist.user_id == user.id))
     placements = _placements(db, user, specialist_id) if specialist else []
     if not placements:
@@ -159,7 +159,7 @@ def check_placements(db: DbSession, user: User, specialist_id: int, include_reso
 def _save(db: DbSession, user: User, specialist: Specialist | None, current: list, payload: SpecialistWrite):
     name = payload.name.strip()
     if not name:
-        raise InvalidInputError("Podaj imię i nazwisko specjalisty.")
+        raise InvalidInputError("Podaj imię i nazwisko lekarza.")
     wanted = {placement.location_id: placement.working_hours for placement in payload.placements}
     if len(wanted) != len(payload.placements):
         raise InvalidInputError("Każda lokalizacja może wystąpić tylko raz.")
@@ -217,13 +217,13 @@ def _save(db: DbSession, user: User, specialist: Specialist | None, current: lis
 def create_specialist(db: DbSession, user: User, payload: SpecialistWrite) -> SpecialistOut:
     ensure_clinic(db, user)
     if db.scalar(select(func.count(Specialist.id)).where(Specialist.user_id == user.id)) >= MAX_SPECIALISTS:
-        raise ConflictError("Osiągnięto limit specjalistów.")
+        raise ConflictError("Osiągnięto limit lekarzy.")
     return _save(db, user, None, [], payload)
 
 
 def update_specialist(db: DbSession, user: User, specialist_id: int, payload: SpecialistWrite) -> SpecialistOut:
     ensure_clinic(db, user)
-    specialist, current = _get_owned_specialist(db, user, specialist_id)
+    specialist, current = get_owned_specialist(db, user, specialist_id)
     return _save(db, user, specialist, current, payload)
 
 
@@ -241,6 +241,11 @@ def sync_specialist_details(db: DbSession, resource: Resource) -> None:
         return
     for other in db.scalars(select(Resource).where(Resource.specialist_id == resource.specialist_id)):
         other.name, other.description = resource.name, resource.description
+
+
+def unlink_account(db: DbSession, account_id: int) -> None:
+    """Odłącza konto od lekarza, bo przestaje istnieć albo nie należy już do tego gabinetu (bez commit)."""
+    db.execute(update(Specialist).where(Specialist.account_id == account_id).values(account_id=None))
 
 
 def delete_orphaned_specialist(db: DbSession, specialist_id: int | None) -> None:

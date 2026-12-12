@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from app.config import settings
 from app.core.modules import load_workspace
-from app.core.roles import ADMINISTRATOR, CLIENT, MANAGER_ROLES, ROOM_CLEANER, SYSTEM_ADMIN, SYSTEM_ADMIN_EMAIL
+from app.core.roles import ADMINISTRATOR, CLIENT, DOCTOR, MANAGER_ROLES, ROOM_CLEANER, SYSTEM_ADMIN, SYSTEM_ADMIN_EMAIL
 from app.core.security import hash_password, verify_password
 from app.models import AccountModule, Assistant, Booking, Call, ClientUsage, DemoAccount, Location, Resource, User
 from app.models import Session as SessionModel
@@ -72,6 +72,7 @@ def get_overview(db: DbSession):
         clients=roles.get(CLIENT, 0),
         administrators=roles.get(ADMINISTRATOR, 0),
         room_cleaners=roles.get(ROOM_CLEANER, 0),
+        doctors=roles.get(DOCTOR, 0),
         configured_accounts=db.scalar(select(func.count(func.distinct(AccountModule.user_id)))) or 0,
         demo_accounts=db.scalar(
             select(func.count(DemoAccount.id)).where(

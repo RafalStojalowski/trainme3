@@ -71,7 +71,7 @@ VENUE_TYPES: tuple[VenueTypeDef, ...] = (
         uses_party_size=False, uses_services=True, resource_has_price=False, records_calls_by_default=True,
     ),
     VenueTypeDef(
-        CLINIC, "Gabinety", True, "slot", ("specjalista", "specjaliści"), "Godziny przyjęć",
+        CLINIC, "Gabinety", True, "slot", ("lekarz", "lekarze"), "Godziny przyjęć",
         uses_party_size=False, uses_services=True, resource_has_price=False, records_calls_by_default=False,
         conversation_rules=MEDICAL_RULES,
     ),

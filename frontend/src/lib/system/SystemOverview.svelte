@@ -1,7 +1,7 @@
 <script>
   import { API_BASE } from "../api.js";
 
-  const ROLE_LABELS = { client: "Klient", administrator: "Administrator", room_cleaner: "Serwis sprzątający" };
+  const ROLE_LABELS = { client: "Klient", administrator: "Administrator", room_cleaner: "Serwis sprzątający", doctor: "Lekarz" };
   const VENUE_LABELS = {
     accommodation: "Noclegi",
     restaurant: "Restauracja",
@@ -101,7 +101,7 @@
     <div class="tile">
       <span class="tile-value">{overview.demo_accounts}</span>
       <span class="tile-label">Aktywne konta demo</span>
-      <span class="tile-sub">{overview.administrators} adm. · {overview.room_cleaners} sprzątających</span>
+      <span class="tile-sub">{overview.administrators} adm. · {overview.room_cleaners} sprzątających · {overview.doctors} lekarzy</span>
     </div>
   </div>
 
@@ -113,6 +113,7 @@
         <option value="client">Klienci</option>
         <option value="administrator">Administratorzy</option>
         <option value="room_cleaner">Serwis sprzątający</option>
+        <option value="doctor">Lekarze</option>
       </select>
       <select bind:value={sortBy} aria-label="Sortowanie">
         <option value="minutes">Najwięcej minut</option>

@@ -227,9 +227,9 @@ def delete_resource(db: DbSession, user: User, resource_id: int) -> None:
     if resource.is_whole_location:
         raise ConflictError("Nie można usunąć całego lokalu.")
     specialist_id = resource.specialist_id
-    if specialist_id is not None and resource.bookings:
-        # Usunięcie skasowałoby wizyty i karty pacjentów - specjalistę z wizytami można tylko dezaktywować.
-        raise ConflictError("Specialist has bookings")
+    if resource.bookings:
+        # Usunięcie skasowałoby rezerwacje (w gabinetach też karty pacjentów) - taki zasób można tylko dezaktywować.
+        raise ConflictError("Resource has bookings")
     db.delete(resource)
     db.flush()
     delete_orphaned_specialist(db, specialist_id)

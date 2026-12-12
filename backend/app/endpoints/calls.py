@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session as DbSession
 from app.core import calls
 from app.core.modules import RESERVATIONS
 from app.database import get_db
-from app.endpoints.deps import get_current_manager, require_module
+from app.endpoints.deps import get_current_manager, get_current_viewer, require_module
 from app.models import User
 from app.schemas import BookingDetailOut, BookingWrite, CallOut, LiveCallOut, PathId
 
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/calls", tags=["calls"])
 
 
 @router.get("", response_model=list[CallOut])
-def list_calls(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
+def list_calls(current_user: User = Depends(get_current_viewer), db: DbSession = Depends(get_db)):
     return calls.list_calls(db, current_user)
 
 
@@ -26,7 +26,7 @@ def list_live_calls(current_user: User = Depends(get_current_manager), db: DbSes
 @router.get("/{call_id}/recording")
 def get_recording(
     call_id: PathId,
-    current_user: User = Depends(get_current_manager),
+    current_user: User = Depends(get_current_viewer),
     db: DbSession = Depends(get_db),
 ):
     path = calls.get_recording(db, current_user, call_id)

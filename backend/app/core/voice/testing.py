@@ -135,7 +135,7 @@ def run_chat(db: DbSession, assistant: Assistant, history: list[tuple[str, str]]
             time: Preferowana godzina w formacie GG:MM (puste = dowolna).
             party_size: Liczba osób (restauracje; 0 gdy nie dotyczy).
             service_id: Identyfikator usługi z listy usług (punkty usługowe, gabinety; 0 gdy nie dotyczy).
-            resource_id: Konkretny stolik, stanowisko lub specjalista, jeśli rozmówca o to prosi (0 = dowolny).
+            resource_id: Konkretny stolik, stanowisko lub lekarz, jeśli rozmówca o to prosi (0 = dowolny).
         """
         return record(
             "find_free_times",

@@ -92,7 +92,7 @@ class ResourceOut(BaseModel):
     current_booking: BookingOut | None = None
     # Tylko gabinety: osoba, do której należy ten zasób.
     specialist_id: int | None = None
-    # Wszystkie rezerwacje zasobu, także minione - od nich zależy ostrzeżenie przy usuwaniu specjalisty.
+    # Wszystkie rezerwacje zasobu, także minione - od nich zależy ostrzeżenie przy usuwaniu.
     booking_count: int = 0
 
     model_config = {"from_attributes": True}
@@ -407,6 +407,34 @@ class CleanerOut(BaseModel):
     location_ids: list[int]
 
 
+class DoctorAccountOut(BaseModel):
+    """Konto lekarza widziane przez właściciela gabinetu."""
+
+    id: int
+    email: EmailStr
+    full_name: str
+    created_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
+# Lekarz ogląda dane pacjentów, stąd dłuższe hasło niż w pozostałych formularzach.
+class DoctorAccountCreate(InputModel):
+    email: EmailStr
+    full_name: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=12, max_length=128)
+    # Lekarz, do którego należy konto.
+    specialist_id: DbId
+
+
+class DoctorLink(InputModel):
+    specialist_id: DbId
+
+
+class DoctorPasswordReset(InputModel):
+    password: str = Field(min_length=12, max_length=128)
+
+
 class CleanerLocationsUpdate(InputModel):
     all_locations: bool
     location_ids: list[DbId] = Field(default_factory=list, max_length=500)
@@ -674,6 +702,13 @@ class SpecialistOut(BaseModel):
     placements: list[SpecialistPlacementOut]
 
 
+class DoctorOut(BaseModel):
+    """Lekarz gabinetu. Brak `account` - nie może się logować, brak `specialist` - konto bez przypisanego lekarza."""
+
+    specialist: SpecialistOut | None = None
+    account: DoctorAccountOut | None = None
+
+
 class BusinessProfile(InputModel):
     """Główne informacje o firmie - wspólne dla wszystkich lokali konta i dla asystentów."""
 
@@ -928,6 +963,7 @@ class SystemOverviewOut(BaseModel):
     clients: int
     administrators: int
     room_cleaners: int
+    doctors: int
     configured_accounts: int
     demo_accounts: int
     minutes_used: int

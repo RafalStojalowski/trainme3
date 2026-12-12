@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session as DbSession
 from app.core import specialists
 from app.core.modules import VENUES
 from app.database import get_db
-from app.endpoints.deps import get_current_manager, require_module
+from app.endpoints.deps import get_current_manager, get_current_viewer, require_module
 from app.models import User
 from app.schemas import PathId, SpecialistOut, SpecialistWrite
 
@@ -12,7 +12,7 @@ router = APIRouter(prefix="/api/specialists", tags=["specialists"], dependencies
 
 
 @router.get("", response_model=list[SpecialistOut])
-def list_specialists(current_user: User = Depends(get_current_manager), db: DbSession = Depends(get_db)):
+def list_specialists(current_user: User = Depends(get_current_viewer), db: DbSession = Depends(get_db)):
     return specialists.list_specialists(db, current_user)
 
 

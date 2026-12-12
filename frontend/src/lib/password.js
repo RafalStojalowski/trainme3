@@ -21,3 +21,16 @@ export function passwordRules(password, { email = "", fullName = "" } = {}) {
     },
   ];
 }
+
+// Znaki łatwe do pomylenia przy przepisywaniu (0/O, 1/l/I) są pominięte.
+const GENERATED_CHARS = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!?#%+=";
+const GENERATED_LENGTH = 16;
+
+// Losowe hasło spełniające wszystkie wymagania z passwordRules.
+export function generatePassword(personal) {
+  for (;;) {
+    const values = crypto.getRandomValues(new Uint32Array(GENERATED_LENGTH));
+    const password = Array.from(values, (value) => GENERATED_CHARS[value % GENERATED_CHARS.length]).join("");
+    if (passwordRules(password, personal).every((rule) => rule.ok)) return password;
+  }
+}

@@ -2,6 +2,7 @@
   import { fade, fly, slide } from "svelte/transition";
   import { cubicInOut } from "svelte/easing";
   import { API_BASE } from "./api.js";
+  import OwnerOnly from "./OwnerOnly.svelte";
   import { capitalizeName } from "./format.js";
   import BookingFields from "./BookingFields.svelte";
   import {
@@ -425,9 +426,11 @@
       <h1>Wszystkie <span class="highlight">rezerwacje</span></h1>
       <p>Filtruj po lokalizacji i dacie, sprawdzaj długość pobytu i który asystent obsłużył rezerwację.</p>
     </div>
-    <button type="button" class="btn-add" onclick={openCreateForm} disabled={rooms.length === 0}>
-      <i class="fa-solid fa-plus"></i> Nowa rezerwacja
-    </button>
+    <OwnerOnly>
+      <button type="button" class="btn-add" onclick={openCreateForm} disabled={rooms.length === 0}>
+        <i class="fa-solid fa-plus"></i> Nowa rezerwacja
+      </button>
+    </OwnerOnly>
   </div>
 
   {#if loading}
@@ -764,9 +767,11 @@
       </div>
     {/if}
 
-    <button type="button" class="btn-secondary btn-edit" onclick={() => openEditForm(focusedReservation)}>
-      <i class="fa-solid fa-pen"></i> Edytuj rezerwację
-    </button>
+    <OwnerOnly full>
+      <button type="button" class="btn-secondary btn-edit" onclick={() => openEditForm(focusedReservation)}>
+        <i class="fa-solid fa-pen"></i> Edytuj rezerwację
+      </button>
+    </OwnerOnly>
 
     {#if detailMonth}
       <div class="detail-calendar">

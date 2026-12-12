@@ -100,13 +100,21 @@ def ensure_role(user: User, roles: tuple[str, ...]) -> None:
         raise ForbiddenError("Insufficient permissions")
 
 
-def register(db: DbSession, payload: UserCreate) -> User:
-    existing = (
-        is_reserved_email(payload.email)
-        or db.scalar(select(User).where(User.email == payload.email))
-        or db.scalar(select(DemoAccount).where(DemoAccount.email == payload.email))
+def email_taken(db: DbSession, email: str) -> bool:
+    return bool(
+        is_reserved_email(email)
+        or db.scalar(select(User.id).where(User.email == email))
+        or db.scalar(select(DemoAccount.id).where(DemoAccount.email == email))
     )
-    if existing:
+
+
+def end_sessions(db: DbSession, user_id: int) -> None:
+    """Wylogowuje konto ze wszystkich urządzeń (zatwierdza wywołujący)."""
+    db.execute(delete(SessionModel).where(SessionModel.user_id == user_id))
+
+
+def register(db: DbSession, payload: UserCreate) -> User:
+    if email_taken(db, payload.email):
         raise ConflictError("Email already registered")
 
     user = User(

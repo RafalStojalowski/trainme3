@@ -4,8 +4,9 @@ from sqlalchemy.orm import aliased
 
 from app.config import settings
 from app.core.errors import BadRequestError, ConflictError, InvalidInputError, NotFoundError
-from app.core.roles import ADMINISTRATOR, MANAGER_ROLES, ROOM_CLEANER, SYSTEM_ADMIN, is_reserved_email
+from app.core.roles import ADMINISTRATOR, EMPLOYEE_ROLES, MANAGER_ROLES, SYSTEM_ADMIN, is_reserved_email
 from app.core.security import hash_password
+from app.core.specialists import unlink_account
 from app.models import Booking, Location, Resource, RoomCleaning, User, cleaner_locations
 from app.models import Session as SessionModel
 from app.schemas import AdminStatsOut, AdminUserCreate, AdminUserOut, AdminUserUpdate
@@ -56,8 +57,8 @@ def _user_rows(db: DbSession, user_id: int | None = None) -> list[AdminUserOut]:
 
 
 def _resolve_employer_id(db: DbSession, role: str, employer_id: int | None, user_id: int | None) -> int | None:
-    """Pracodawcę ma tylko room_cleaner; musi to być istniejący klient lub administrator."""
-    if role != ROOM_CLEANER or employer_id is None:
+    """Pracodawcę mają tylko role pracownicze (sprzątający, lekarz); musi to być istniejący klient lub administrator."""
+    if role not in EMPLOYEE_ROLES or employer_id is None:
         return None
     employer = db.get(User, employer_id)
     if not employer or employer.id == user_id or employer.role not in MANAGER_ROLES:
@@ -121,6 +122,7 @@ def update_user(db: DbSession, current_admin: User, user_id: int, payload: Admin
     if payload.role != user.role or employer_id != user.employer_id:
         db.execute(delete(cleaner_locations).where(cleaner_locations.c.cleaner_id == user.id))
         user.cleans_all_locations = True
+        unlink_account(db, user.id)
 
     user.full_name = full_name
     user.role = payload.role
@@ -143,8 +145,9 @@ def delete_user(db: DbSession, current_admin: User, user_id: int) -> None:
     if not user or user.role == SYSTEM_ADMIN:
         raise NotFoundError("User not found")
 
-    # Powiązania bez kaskady w bazie: sprzątający tracą pracodawcę, a wpisy w dzienniku autora.
+    # Powiązania bez kaskady w bazie: pracownicy tracą pracodawcę, a wpisy w dzienniku autora.
     db.execute(update(User).where(User.employer_id == user.id).values(employer_id=None))
     db.execute(update(RoomCleaning).where(RoomCleaning.cleaned_by_id == user.id).values(cleaned_by_id=None))
+    unlink_account(db, user.id)
     db.delete(user)
     db.commit()

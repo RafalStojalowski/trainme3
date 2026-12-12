@@ -12,6 +12,7 @@
   import AdminPage from "./lib/AdminPage.svelte";
   import CleaningPage from "./lib/CleaningPage.svelte";
   import CleanersPage from "./lib/CleanersPage.svelte";
+  import DoctorsPage from "./lib/DoctorsPage.svelte";
   import CallsSummaryPage from "./lib/CallsSummaryPage.svelte";
   import ReportsPage from "./lib/ReportsPage.svelte";
   import PatientCardPage from "./lib/PatientCardPage.svelte";
@@ -21,6 +22,8 @@
   import DemoApp from "./lib/demo/DemoApp.svelte";
   import SystemAdminApp from "./lib/system/SystemAdminApp.svelte";
   import { DEFAULT_VENUE } from "./lib/venue.js";
+  import { provideAccess } from "./lib/access.js";
+  import { canLeave } from "./lib/leaveGuard.js";
 
   let user = $state(null);
   let checkingSession = $state(true);
@@ -34,6 +37,7 @@
     reservations: "/reservations",
     account: "/account",
     cleaners: "/cleaners",
+    doctors: "/doctors",
     callsSummary: "/calls_summary",
     reports: "/reports",
     patientCard: "/reports/patient-card",
@@ -53,6 +57,7 @@
     "/reservations": "reservations",
     "/account": "account",
     "/cleaners": "cleaners",
+    "/doctors": "doctors",
     "/calls_summary": "callsSummary",
     "/reports": "reports",
     "/reports/patient-card": "patientCard",
@@ -66,19 +71,23 @@
 
   // Widoki dostępne dla każdej roli - backend pilnuje tego samego po swojej stronie (403).
   const managerViews = [
-    "assistants", "assistantTest", "locations", "calendar", "reservations", "cleaners", "callsSummary", "reports", "patientCard", "configurator", "businessInfo",
+    "assistants", "assistantTest", "locations", "calendar", "reservations", "cleaners", "doctors", "callsSummary", "reports", "patientCard", "configurator", "businessInfo",
   ];
   const cleaningViews = ["cleaning", "cleaningHistory", "cleaningCalendar"];
+  // Lekarz: tylko podgląd, więc bez stron służących wyłącznie do edycji.
+  const doctorViews = ["locations", "calendar", "reservations", "callsSummary", "reports", "patientCard"];
   const viewsByRole = {
     administrator: ["dashboard", "account", "admin", ...managerViews, ...cleaningViews],
     client: ["dashboard", "account", ...managerViews],
     room_cleaner: ["dashboard", "account", ...cleaningViews],
+    doctor: ["dashboard", "account", ...doctorViews],
   };
   const MANAGER_ROLE_KEYS = ["administrator", "client"];
   const roleLabels = {
     administrator: "Administrator",
     client: "Klient",
     room_cleaner: "Serwis sprzątający",
+    doctor: "Lekarz",
     system_admin: "Administrator systemu",
   };
 
@@ -92,22 +101,33 @@
   function idsFromUrl() {
     const params = new URLSearchParams(window.location.search);
     const id = (name) => Number(params.get(name)) || null;
-    return { call: id("call"), booking: id("booking"), location: id("location") };
+    return { call: id("call"), booking: id("booking"), location: id("location"), adding: params.has("new") };
   }
 
   let urlIds = $state(idsFromUrl());
 
+  let currentUrl = window.location.pathname + window.location.search;
+
   function navigate(nextView, query = "") {
+    if (nextView !== view && !canLeave()) return;
     view = nextView;
     const url = (pathByView[nextView] ?? "/") + query;
     if (window.location.pathname + window.location.search !== url) {
       window.history.pushState({}, "", url);
     }
+    currentUrl = url;
     urlIds = idsFromUrl();
   }
 
   window.addEventListener("popstate", () => {
-    view = viewFromPath(window.location.pathname);
+    const nextView = viewFromPath(window.location.pathname);
+    if (nextView !== view && !canLeave()) {
+      // Przeglądarka zdążyła już zmienić adres - przywracamy adres strony, na której zostajemy.
+      window.history.pushState({}, "", currentUrl);
+      return;
+    }
+    view = nextView;
+    currentUrl = window.location.pathname + window.location.search;
     urlIds = idsFromUrl();
   });
 
@@ -184,6 +204,7 @@
   });
 
   async function handleLogout() {
+    if (!canLeave()) return;
     try {
       await fetch(`${API_BASE}/api/auth/logout`, { method: "POST", credentials: "include" });
     } catch {
@@ -284,12 +305,16 @@
   }
   let isCleaner = $derived(role === "room_cleaner");
   let isAdmin = $derived(role === "administrator");
+  let isDoctor = $derived(role === "doctor");
+  // Elementy do edycji są dla lekarza zasłonięte (OwnerOnly.svelte).
+  provideAccess(() => isDoctor);
   // Moduł, który musi być włączony w konfiguratorze, żeby widok był dostępny (backend zwraca wtedy 403).
   const moduleByView = {
     assistants: "assistant",
     assistantTest: "assistant",
     callsSummary: "assistant",
     locations: "venues",
+    doctors: "venues",
     calendar: "reservations",
     reservations: "reservations",
     patientCard: "patient_cards",
@@ -299,11 +324,16 @@
     cleaningCalendar: "cleaning",
   };
   let enabledModules = $derived(new Set((workspace?.modules ?? []).filter((m) => m.enabled).map((m) => m.key)));
+  // Bez przypisanego gabinetu (albo gdy właściciel zmienił branżę) backend nie zwraca lekarzowi żadnego modułu.
+  let doctorUnassigned = $derived(isDoctor && !!workspace && enabledModules.size === 0);
   // Typ lokali konta (noclegi / restauracja / punkt usługowy / gabinet) - słownictwo i formularze stron.
   let venue = $derived(workspace?.venue ?? DEFAULT_VENUE);
 
   function viewAllowed(candidate) {
     if (!(viewsByRole[role] ?? viewsByRole.client).includes(candidate)) return false;
+    // Konta lekarzy istnieją tylko w gabinetach.
+    if (candidate === "doctors" && venue.type !== "clinic") return false;
+    if (doctorUnassigned && doctorViews.includes(candidate)) return false;
     const module = moduleByView[candidate];
     return !module || enabledModules.has(module);
   }
@@ -377,7 +407,21 @@
       view: "cleaners",
       navLabel: "Serwis sprzątający",
     },
+    {
+      title: "Lekarze",
+      description: "Lokalizacje i godziny pracy lekarzy oraz ich konta z podglądem systemu.",
+      action: () => navigate("doctors"),
+      view: "doctors",
+      navLabel: "Lekarze",
+    },
   ];
+
+  const doctorDescriptions = {
+    locations: "Gabinety na mapie, godziny przyjęć, lekarze i usługi.",
+    reservations: "Umówione wizyty we wszystkich lokalizacjach gabinetu.",
+    callsSummary: "Transkrypcje i nagrania rozmów asystenta z pacjentami.",
+    reports: "Przebieg każdej rozmowy z krótkim podsumowaniem i kartą pacjenta.",
+  };
 
   // Kafelki i zakładki tylko dla widoków dostępnych dla roli i włączonych modułów.
   let features = $derived(allFeatures().filter((feature) => viewAllowed(feature.view)));
@@ -433,6 +477,12 @@
       ];
     }
 
+    if (isDoctor) {
+      return managerFeatures
+        .filter((feature) => doctorDescriptions[feature.view])
+        .map(({ title, action, view, navLabel }) => ({ title, action, view, navLabel, description: doctorDescriptions[view] }));
+    }
+
     return managerFeatures;
   }
 
@@ -462,7 +512,9 @@
   let dashboardSubtitle = $derived(
     isCleaner
       ? "Sprawdź, które pokoje czekają na sprzątanie, i oznaczaj wykonaną pracę."
-      : "Zarządzaj lokalizacjami, wirtualnymi konsultantami i rezerwacjami w jednym miejscu.",
+      : isDoctor
+        ? "Przeglądasz system gabinetu. Zmiany może wprowadzać tylko właściciel."
+        : "Zarządzaj lokalizacjami, wirtualnymi konsultantami i rezerwacjami w jednym miejscu.",
   );
 
 
@@ -642,11 +694,12 @@
         cleaningEnabled={enabledModules.has("cleaning")}
         {venue}
         initialLocationId={urlIds.location}
-        onOpenBusinessInfo={() => navigate("businessInfo")}
+        onAddDoctor={(id) => navigate("doctors", `?new=1&location=${id}`)}
+        onOpenBusinessInfo={isDoctor ? null : () => navigate("businessInfo")}
       />
     {:else if user && activeView === "calendar"}
       {#if venue.unit === "slot"}
-        <DayCalendarPage onBack={goHome} {venue} onOpenLocations={() => navigate("locations")} />
+        <DayCalendarPage onBack={goHome} {venue} onOpenLocations={isDoctor ? null : () => navigate("locations")} />
       {:else}
         <CalendarPage onBack={goHome} showRoom={venue.use_rooms !== false} />
       {/if}
@@ -672,6 +725,13 @@
       {/key}
     {:else if user && activeView === "cleaners"}
       <CleanersPage onBack={goHome} />
+    {:else if user && activeView === "doctors"}
+      <DoctorsPage
+        onBack={goHome}
+        startAdding={urlIds.adding}
+        presetLocationId={urlIds.location}
+        onOpenLocation={(id) => navigate("locations", `?location=${id}`)}
+      />
     {:else if user && activeView === "admin"}
       <AdminPage currentUser={user} onBack={goHome} onUserUpdated={(updated) => (user = { ...user, ...updated })} />
     {:else if user && (activeView === "cleaning" || activeView === "cleaningHistory")}
@@ -686,6 +746,7 @@
     {:else if user && activeView === "businessInfo"}
       <BusinessInfoPage
         onBack={goHome}
+        onAddDoctor={() => navigate("doctors", "?new=1")}
         onOpenLocation={enabledModules.has("venues") ? (id) => navigate("locations", `?location=${id}`) : null}
       />
     {:else if user && activeView === "account"}
@@ -693,7 +754,7 @@
     {:else if user}
       <div class="dashboard">
         <div class="dashboard-header">
-          <h1>{firstVisit ? "Witaj" : "Witaj z powrotem"}, <span class="highlight">{displayName(user).split(" ")[0]}</span></h1>
+          <h1>{firstVisit || isDoctor ? "Witaj" : "Witaj z powrotem"}, <span class="highlight">{displayName(user).split(" ")[0]}</span></h1>
           <p>{dashboardSubtitle}</p>
         </div>
 
@@ -702,6 +763,13 @@
             <i class="fa-solid fa-circle-info"></i>
             Twoje konto nie jest jeszcze przypisane do żadnego obiektu. Poproś administratora o przypisanie -
             wtedy pojawią się tu pokoje do posprzątania.
+          </div>
+        {/if}
+
+        {#if doctorUnassigned}
+          <div class="dashboard-notice">
+            <i class="fa-solid fa-circle-info"></i>
+            Twoje konto nie jest przypisane do żadnego gabinetu. Poproś właściciela gabinetu o dostęp.
           </div>
         {/if}
 

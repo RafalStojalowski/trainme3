@@ -5,7 +5,7 @@
 
   // Formularz specjalisty: dane osoby, lokalizacje i godziny pracy w każdej z nich.
   // specialist = null oznacza nową osobę. Komponent bywa osadzany na różnych stronach, dlatego nie jest elementem <form>.
-  let { specialist = null, locations, presetLocationId = null, onSaved, onCancel } = $props();
+  let { specialist = null, locations, presetLocationId = null, onSaved, onCancel, dirty = $bindable(false) } = $props();
 
   const uid = $props.id();
 
@@ -29,6 +29,13 @@
   }
 
   let form = $state(initialForm());
+  const initial = JSON.stringify(initialForm());
+
+  $effect(() => {
+    dirty = JSON.stringify(form) !== initial;
+    return () => (dirty = false);
+  });
+
   let saving = $state(false);
   let error = $state("");
 
@@ -44,7 +51,7 @@
   let conflict = $derived(severalPlaces ? hoursConflict(working) : "");
 
   function validate() {
-    if (!form.name.trim()) return "Podaj imię i nazwisko specjalisty.";
+    if (!form.name.trim()) return "Podaj imię i nazwisko lekarza.";
     if (!selected.length) return "Wybierz przynajmniej jedną lokalizację.";
     for (const place of selected.filter(usesOwnHours)) {
       const message = hoursError(place.hours);
@@ -124,7 +131,7 @@
       </div>
     {/each}
     {#if selected.some(usesOwnHours)}
-      <p class="hint">Asystent umawia wizyty w godzinach pracy specjalisty, ale tylko gdy lokalizacja jest otwarta.</p>
+      <p class="hint">Asystent umawia wizyty w godzinach pracy lekarza, ale tylko gdy lokalizacja jest otwarta.</p>
     {/if}
   </div>
 
