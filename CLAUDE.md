@@ -26,7 +26,7 @@ Każda zmiana w kodzie musi je zachować. Jeśli zadanie wymaga złamania które
 - Każde body żądania to schemat dziedziczący po `InputModel` (`extra="forbid"`). Nie przyjmuj `dict`, `Any`, `Body(...)` bez schematu ani `await request.json()`.
 - Każde pole ma ograniczenia: `str` → `max_length` (i `min_length`, gdy wymagane), liczby → `ge`/`le`, listy → `max_length`, zamknięte zbiory wartości → `Literal`/`Role`, e-mail → `EmailStr`, telefon → `PhoneNumber`.
 - Identyfikatory: `PathId` w ścieżce, `DbId` w body, `Query(..., ge=1, le=MAX_DB_ID)` w query. Parametry query też mają limity (`Query(max_length=...)`, `ge`/`le`).
-- Walidacja formatu nie zastępuje autoryzacji: rekord pobieraj przez `_get_owned_*` (lub odpowiednik filtrujący po użytkowniku), a endpoint zabezpieczaj `get_current_user` / `require_roles`.
+- Walidacja formatu nie zastępuje autoryzacji: rekord pobieraj przez `get_owned_*` / `_get_owned_*` z `core/` (lub odpowiednik filtrujący po użytkowniku), a endpoint zabezpieczaj `get_current_user` / `require_roles`.
 - Schematy odpowiedzi (`*Out`) nie mogą zawierać haseł, skrótów, tokenów ani kluczy API. `detail` błędu to stały, bezpieczny tekst — nie `str(exception)` z bibliotek ani treść odpowiedzi zewnętrznych usług.
 
 **Frontend: nic do konsoli**
@@ -40,8 +40,10 @@ Każda zmiana w kodzie musi je zachować. Jeśli zadanie wymaga złamania które
 ## Struktura projektu
 
 - `backend/` — FastAPI + SQLAlchemy + Alembic (SQLite), zależności przez `uv` (`uv sync`, `uv run ...`, `uv add <pakiet>`)
+  - `backend/app/endpoints/` — **wyłącznie HTTP**: routing, parametry, kody odpowiedzi, ciasteczka. Bez zapytań do bazy i reguł biznesowych; endpoint woła funkcję z pliku o tej samej nazwie w `core/`. Zależności (`get_current_*`, `require_roles`, `require_module`) są w `deps.py`.
+  - `backend/app/core/` — **cała logika**, bez importów z `fastapi` i `app.endpoints`. Zamiast `HTTPException` zgłaszaj błędy z `core/errors.py`; na kody HTTP zamienia je `endpoints/errors.py`.
 - `frontend/` — Svelte 5 + Vite, prosty router oparty o History API (`pathByView`/`viewByPath` w `App.svelte`) — bez zewnętrznej biblioteki routingu
-- Środowisko pokazowe (`backend/app/demo.py`, `frontend/src/lib/demo/`) jest izolowane: tylko tabele `demo_*`, tylko `/api/demo/*`, sesje w `demo_sessions` (`get_current_demo_account`). Nie łącz go z tabelami ani endpointami systemu.
+- Środowisko pokazowe (`backend/app/core/demo.py`, `frontend/src/lib/demo/`) jest izolowane: tylko tabele `demo_*`, tylko `/api/demo/*`, sesje w `demo_sessions` (`get_current_demo_account`). Nie łącz go z tabelami ani endpointami systemu.
 
 ## Uruchamianie
 

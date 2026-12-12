@@ -19,10 +19,10 @@ from livekit.plugins import fishaudio, google, silero, soniox
 from app.config import settings
 from app.database import SessionLocal
 from app.models import User
-from app.voice import booking
-from app.modules import load_workspace
-from app.voice.prompt import booking_enabled, booking_unit, build_instructions, call_intro_for, opening_line
-from app.voice.recordings import RECORDINGS_DIR
+from app.core.voice import booking
+from app.core.modules import load_workspace
+from app.core.voice.prompt import booking_enabled, booking_unit, build_instructions, call_intro_for, opening_line
+from app.core.voice.recordings import RECORDINGS_DIR
 
 logger = logging.getLogger("trainme.voice")
 

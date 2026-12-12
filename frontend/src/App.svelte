@@ -13,6 +13,8 @@
   import CleaningPage from "./lib/CleaningPage.svelte";
   import CleanersPage from "./lib/CleanersPage.svelte";
   import CallsSummaryPage from "./lib/CallsSummaryPage.svelte";
+  import ReportsPage from "./lib/ReportsPage.svelte";
+  import PatientCardPage from "./lib/PatientCardPage.svelte";
   import ConfiguratorPage from "./lib/ConfiguratorPage.svelte";
   import BusinessInfoPage from "./lib/BusinessInfoPage.svelte";
   import DayCalendarPage from "./lib/DayCalendarPage.svelte";
@@ -33,6 +35,8 @@
     account: "/account",
     cleaners: "/cleaners",
     callsSummary: "/calls_summary",
+    reports: "/reports",
+    patientCard: "/reports/patient-card",
     admin: "/admin",
     cleaning: "/cleaning",
     cleaningHistory: "/cleaning/history",
@@ -50,6 +54,8 @@
     "/account": "account",
     "/cleaners": "cleaners",
     "/calls_summary": "callsSummary",
+    "/reports": "reports",
+    "/reports/patient-card": "patientCard",
     "/admin": "admin",
     "/cleaning": "cleaning",
     "/cleaning/history": "cleaningHistory",
@@ -60,7 +66,7 @@
 
   // Widoki dostępne dla każdej roli - backend pilnuje tego samego po swojej stronie (403).
   const managerViews = [
-    "assistants", "assistantTest", "locations", "calendar", "reservations", "cleaners", "callsSummary", "configurator", "businessInfo",
+    "assistants", "assistantTest", "locations", "calendar", "reservations", "cleaners", "callsSummary", "reports", "patientCard", "configurator", "businessInfo",
   ];
   const cleaningViews = ["cleaning", "cleaningHistory", "cleaningCalendar"];
   const viewsByRole = {
@@ -82,16 +88,26 @@
 
   let view = $state(viewFromPath(window.location.pathname));
 
-  function navigate(nextView) {
+  // Rekord wskazany w adresie (?call=12, ?booking=34) - działa też po odświeżeniu i przycisku „wstecz”.
+  function idsFromUrl() {
+    const params = new URLSearchParams(window.location.search);
+    return { call: Number(params.get("call")) || null, booking: Number(params.get("booking")) || null };
+  }
+
+  let urlIds = $state(idsFromUrl());
+
+  function navigate(nextView, query = "") {
     view = nextView;
-    const path = pathByView[nextView] ?? "/";
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, "", path);
+    const url = (pathByView[nextView] ?? "/") + query;
+    if (window.location.pathname + window.location.search !== url) {
+      window.history.pushState({}, "", url);
     }
+    urlIds = idsFromUrl();
   }
 
   window.addEventListener("popstate", () => {
     view = viewFromPath(window.location.pathname);
+    urlIds = idsFromUrl();
   });
 
   // Konfiguracja systemu konta (włączone moduły) - z niej wynikają widoki, menu i kafelki.
@@ -248,6 +264,7 @@
     locations: "venues",
     calendar: "reservations",
     reservations: "reservations",
+    patientCard: "patient_cards",
     cleaners: "cleaning",
     cleaning: "cleaning",
     cleaningHistory: "cleaning",
@@ -317,6 +334,13 @@
       action: () => navigate("callsSummary"),
       view: "callsSummary",
       navLabel: "Rozmowy",
+    },
+    {
+      title: "Raporty",
+      description: "Przebieg każdej rozmowy z krótkim podsumowaniem, które powstaje automatycznie po jej zakończeniu.",
+      action: () => navigate("reports"),
+      view: "reports",
+      navLabel: "Raporty",
     },
     {
       title: "Serwis sprzątający",
@@ -391,7 +415,7 @@
   ]);
 
   // Podstrony należą do zakładki nadrzędnej (np. test asystenta -> Asystenci).
-  const parentView = { assistantTest: "assistants" };
+  const parentView = { assistantTest: "assistants", patientCard: "reports" };
 
   // Na wąskim ekranie pasek zakładek przewija się w poziomie - aktywna zakładka ma być widoczna.
   let navEl = $state();
@@ -601,6 +625,22 @@
       <ReservationsPage onBack={goHome} {venue} />
     {:else if user && activeView === "callsSummary"}
       <CallsSummaryPage onBack={goHome} reservationsEnabled={enabledModules.has("reservations")} {venue} />
+    {:else if user && activeView === "reports"}
+      <ReportsPage
+        onBack={goHome}
+        {venue}
+        initialCallId={urlIds.call}
+        onOpenPatientCard={enabledModules.has("patient_cards")
+          ? (booking) => navigate("patientCard", `?booking=${booking.id}`)
+          : null}
+      />
+    {:else if user && activeView === "patientCard"}
+      {#key urlIds.booking}
+        <PatientCardPage
+          bookingId={urlIds.booking}
+          onBack={(callId) => navigate("reports", callId ? `?call=${callId}` : "")}
+        />
+      {/key}
     {:else if user && activeView === "cleaners"}
       <CleanersPage onBack={goHome} />
     {:else if user && activeView === "admin"}

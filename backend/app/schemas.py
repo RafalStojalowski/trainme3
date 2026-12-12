@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from fastapi import Path
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, model_validator
 
-from app.roles import AssignableRole, Role
+from app.core.roles import AssignableRole, Role
 
 # Identyfikator wiersza: dodatni i mieszczący się w 64-bitowym INTEGER SQLite
 # (większa liczba kończyłaby się OverflowError i odpowiedzią 500 zamiast 422).
@@ -276,10 +276,33 @@ class CallOut(BaseModel):
     duration_seconds: int
     transcript: list[CallTurn]
     has_recording: bool = False
-    # "booked" | "handoff" | "info" | "failed"; dla "failed" - powód (patrz app/call_stats.py)
+    # "booked" | "handoff" | "info" | "failed"; dla "failed" - powód (patrz app/core/call_stats.py)
     outcome: str | None = None
     failure_reason: str | None = None
     # Rezerwacje przyjęte w tej rozmowie (do potwierdzenia) albo z niej utworzone.
+    bookings: list[BookingDetailOut] = []
+
+
+class CallReportOut(BaseModel):
+    """Zakończona rozmowa na liście raportów (bez transkrypcji)."""
+
+    call_id: int
+    assistant_name: str | None
+    caller_number: str | None
+    is_test: bool
+    started_at: datetime
+    ended_at: datetime | None
+    duration_seconds: int
+    outcome: str | None = None
+    failure_label: str | None = None
+    # "missing" = rozmowa sprzed wprowadzenia raportów; "empty" = rozmówca nic nie powiedział.
+    summary_status: Literal["pending", "ready", "failed", "missing", "empty"]
+    summary: str | None = None
+    summary_generated_at: datetime | None = None
+
+
+class CallReportDetailOut(CallReportOut):
+    transcript: list[CallTurn]
     bookings: list[BookingDetailOut] = []
 
 
@@ -492,12 +515,12 @@ class CallStatsOut(BaseModel):
     failure_reasons: list[ReasonStat]
 
 
-# --- Konfigurator systemu (moduły konta, patrz app/modules.py) ---
+# --- Konfigurator systemu (moduły konta, patrz app/core/modules.py) ---
 
 MINUTES_PER_ASSISTANT = 500
 MAX_ASSISTANTS = 20
 
-ModuleKey = Literal["assistant", "knowledge", "venues", "reservations", "cleaning"]
+ModuleKey = Literal["assistant", "knowledge", "venues", "reservations", "cleaning", "patient_cards"]
 VenueType = Literal["accommodation", "restaurant", "service_point", "clinic"]
 
 
@@ -568,6 +591,8 @@ class WorkspaceUpdate(InputModel):
     venues: bool
     reservations: bool
     cleaning: bool
+    # Tylko gabinety.
+    patient_cards: bool = False
     require_confirmation: bool
     record_calls: bool
     # Tylko noclegi: False = lokale bez pokoi, rezerwacja na cały lokal. Domyślnie z pokojami.
@@ -664,6 +689,68 @@ class LocationDetailsOut(BaseModel):
     hours_label: str
 
 
+# --- Karta pacjenta (gabinety) ---
+
+
+class PatientData(BaseModel):
+    """Dane pacjenta na karcie. Bez ścisłej walidacji, bo startowe wartości pochodzą z rezerwacji."""
+
+    full_name: str = ""
+    pesel: str = ""
+    birth_date: date | None = None
+    phone: str | None = None
+    email: str | None = None
+    address: str = ""
+    visit_reason: str = ""
+    conditions: str = ""
+    medications: str = ""
+    allergies: str = ""
+    notes: str = ""
+
+
+class PatientCardWrite(InputModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    full_name: str = Field(min_length=1, max_length=255)
+    pesel: str = Field(default="", pattern=r"^([0-9]{11})?$")
+    birth_date: date | None = Field(default=None, ge=date(1900, 1, 1))
+    phone: PhoneNumber = None
+    email: EmailStr | None = None
+    address: str = Field(default="", max_length=300)
+    visit_reason: str = Field(default="", max_length=1000)
+    conditions: str = Field(default="", max_length=1000)
+    medications: str = Field(default="", max_length=1000)
+    allergies: str = Field(default="", max_length=1000)
+    notes: str = Field(default="", max_length=3000)
+
+    @model_validator(mode="after")
+    def _check_birth_date(self):
+        if self.birth_date and self.birth_date > date.today():
+            raise ValueError("Data urodzenia nie może być w przyszłości.")
+        return self
+
+
+class PatientVisitOut(BaseModel):
+    start_at: datetime
+    end_at: datetime
+    service: str | None
+    specialist: str
+    location: str
+    status: str
+
+
+class PatientCardOut(BaseModel):
+    booking_id: int
+    call_id: int
+    call_started_at: datetime
+    clinic_name: str
+    clinic_contact: str
+    visit: PatientVisitOut
+    patient: PatientData
+    # None = karta jeszcze niezapisana, pokazuje dane z rezerwacji.
+    updated_at: datetime | None = None
+
+
 # --- Usługi lokalu (punkty usługowe, gabinety) ---
 
 
@@ -750,7 +837,7 @@ class DemoAssistantUpdate(InputModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=255)
-    # Bez pola głosu: w wersji pokazowej dostępny jest tylko jeden głos (DEMO_VOICE w app/demo.py).
+    # Bez pola głosu: w wersji pokazowej dostępny jest tylko jeden głos (DEMO_VOICE w app/core/demo.py).
     greeting: str = Field(default="", max_length=500)
     traits: str = Field(default="", max_length=2000)
 

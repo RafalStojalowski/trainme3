@@ -3,7 +3,7 @@ import json
 from fastapi import Request, Response, status
 
 from app.config import settings
-from app.security import csrf_token_matches
+from app.core.security import csrf_token_matches
 
 CSRF_HEADER = "X-CSRF-Token"
 

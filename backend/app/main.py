@@ -1,31 +1,40 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.admin import promote_configured_admins
-from app.admin import router as admin_router
-from app.assistant_context import router as assistant_context_router
-from app.assistants import router as assistants_router
-from app.auth import router as auth_router
-from app.business import router as business_router
-from app.offerings import router as offerings_router
-from app.call_settings import router as call_settings_router
-from app.call_stats import router as call_stats_router
-from app.calls import router as calls_router
-from app.cleaners import router as cleaners_router
-from app.cleaning import router as cleaning_router
 from app.config import settings
+from app.core.admin import promote_configured_admins
+from app.core.call_reports import run_report_worker
+from app.core.demo import purge_expired_demo_accounts
+from app.core.system_admin import ensure_system_admin
 from app.database import SessionLocal
-from app.demo import admin_router as demo_admin_router
-from app.demo import purge_expired_demo_accounts
-from app.demo import router as demo_router
-from app.demo_voice import router as demo_voice_router
-from app.system_admin import ensure_system_admin
-from app.system_admin import router as system_router
+from app.endpoints import (
+    admin,
+    assistant_context,
+    assistants,
+    auth,
+    bookings,
+    business,
+    call_reports,
+    call_settings,
+    call_stats,
+    calls,
+    cleaners,
+    cleaning,
+    demo,
+    demo_voice,
+    locations,
+    offerings,
+    patient_cards,
+    system_admin,
+    usage,
+    voice,
+    workspace,
+)
+from app.endpoints.errors import register_error_handlers
 from app.request_guard import CSRF_HEADER, guard_requests
-from app.voice.router import router as voice_router
-from app.workspace import router as workspace_router
 
 
 @asynccontextmanager
@@ -34,7 +43,11 @@ async def lifespan(app: FastAPI):
         ensure_system_admin(db)
         promote_configured_admins(db)
         purge_expired_demo_accounts(db)
+    # Podsumowania zakończonych rozmów (strona „Raporty”) powstają w tle, w procesie API.
+    report_worker = asyncio.create_task(run_report_worker())
     yield
+    report_worker.cancel()
+    await asyncio.gather(report_worker, return_exceptions=True)
 
 
 app = FastAPI(title="Train.me API", lifespan=lifespan)
@@ -52,23 +65,30 @@ app.add_middleware(
     expose_headers=[CSRF_HEADER],  # frontend odczytuje stąd token (patrz frontend/src/lib/api.js)
 )
 
-app.include_router(auth_router)
-app.include_router(assistants_router)
-app.include_router(voice_router)
-app.include_router(call_stats_router)
-app.include_router(call_settings_router)
-app.include_router(assistant_context_router)
-app.include_router(calls_router)
-app.include_router(admin_router)
-app.include_router(cleaning_router)
-app.include_router(cleaners_router)
-app.include_router(workspace_router)
-app.include_router(business_router)
-app.include_router(offerings_router)
-app.include_router(demo_router)
-app.include_router(demo_voice_router)
-app.include_router(demo_admin_router)
-app.include_router(system_router)
+register_error_handlers(app)
+
+app.include_router(auth.router)
+app.include_router(assistants.router)
+app.include_router(locations.router)
+app.include_router(bookings.router)
+app.include_router(usage.router)
+app.include_router(voice.router)
+app.include_router(call_stats.router)
+app.include_router(call_settings.router)
+app.include_router(assistant_context.router)
+app.include_router(calls.router)
+app.include_router(call_reports.router)
+app.include_router(patient_cards.router)
+app.include_router(admin.router)
+app.include_router(cleaning.router)
+app.include_router(cleaners.router)
+app.include_router(workspace.router)
+app.include_router(business.router)
+app.include_router(offerings.router)
+app.include_router(demo.router)
+app.include_router(demo_voice.router)
+app.include_router(demo.admin_router)
+app.include_router(system_admin.router)
 
 
 @app.get("/healthz")

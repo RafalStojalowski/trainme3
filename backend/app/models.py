@@ -41,7 +41,7 @@ class User(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc)
     )
-    # "administrator" | "client" | "room_cleaner" - patrz app/roles.py
+    # "administrator" | "client" | "room_cleaner" - patrz app/core/roles.py
     role: Mapped[str] = mapped_column(String(20), nullable=False, server_default="client")
     # Tylko dla room_cleaner: konto (klient lub administrator), którego obiekty sprząta.
     employer_id: Mapped[int | None] = mapped_column(
@@ -51,12 +51,12 @@ class User(Base):
     # False = tylko te z tabeli cleaner_locations.
     cleans_all_locations: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
     # Wspólny początek każdej rozmowy asystentów konta (informacja o AI i nagrywaniu).
-    # NULL = tekst domyślny (DEFAULT_CALL_INTRO w app/voice/prompt.py).
+    # NULL = tekst domyślny (DEFAULT_CALL_INTRO w app/core/voice/prompt.py).
     call_intro: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # Numer, na który asystent przekierowuje rozmowę do człowieka (E.164). NULL = brak przekierowania.
     handoff_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # JSON: dokument kontekstu asystentów konta (sekcje i pola, patrz ContextDocument w schemas.py).
-    # NULL = dokument domyślny (DEFAULT_CONTEXT w app/voice/context.py).
+    # NULL = dokument domyślny (DEFAULT_CONTEXT w app/core/voice/context.py).
     assistant_context: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     sessions: Mapped[list["Session"]] = relationship(
@@ -97,7 +97,7 @@ class Location(Base):
     longitude: Mapped[float] = mapped_column(Float, nullable=False, server_default="21.0122")
     # JSON: szczegóły lokalu (schemat LocationDetails w schemas.py). NULL = brak szczegółów.
     details: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Typ lokalu (app/venue_types.py). Konto widzi tylko lokale swojego aktualnego typu - po zmianie typu
+    # Typ lokalu (app/core/venue_types.py). Konto widzi tylko lokale swojego aktualnego typu - po zmianie typu
     # w konfiguratorze pozostałe są ukryte, nie usunięte.
     venue_type: Mapped[str] = mapped_column(String(20), nullable=False, server_default="accommodation")
 
@@ -132,7 +132,7 @@ class Offering(Base):
 
 class Resource(Base):
     """To, co się rezerwuje: pokój, stolik, stanowisko albo specjalista - zależnie od typu lokali konta
-    (app/venue_types.py)."""
+    (app/core/venue_types.py)."""
 
     __tablename__ = "resources"
 
@@ -159,7 +159,7 @@ class Resource(Base):
 
 class Booking(Base):
     """Rezerwacja zasobu na przedział czasu. Noclegi: od dnia przyjazdu 15:00 do dnia wyjazdu 11:00
-    (patrz stay_bounds w app/venue_types.py)."""
+    (patrz stay_bounds w app/core/venue_types.py)."""
 
     __tablename__ = "bookings"
     __table_args__ = (Index("ix_bookings_resource_start", "resource_id", "start_at"),)
@@ -321,8 +321,37 @@ class Call(Base):
     failure_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
 
+class CallReport(Base):
+    """Podsumowanie rozmowy przygotowane przez Gemini (strona „Raporty”, app/core/call_reports.py)."""
+
+    __tablename__ = "call_reports"
+    __table_args__ = (UniqueConstraint("call_id", name="uq_call_reports_call"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id", ondelete="CASCADE"), nullable=False)
+    # "pending" (czeka) | "processing" (w trakcie) | "ready" | "failed"
+    status: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Kiedy proces API podjął zlecenie - po przerwanym procesie można je podjąć ponownie.
+    claimed_at: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    generated_at: Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class PatientCard(Base):
+    """Dane pacjenta uzupełnione do wizyty umówionej przez asystenta (gabinety, app/core/patient_cards.py)."""
+
+    __tablename__ = "patient_cards"
+    __table_args__ = (UniqueConstraint("booking_id", name="uq_patient_cards_booking"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False)
+    # JSON walidowany schematem PatientCardWrite (schemas.py).
+    data: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+
+
 class AccountModule(Base):
-    """Wybór klienta w konfiguratorze: czy dany moduł jest włączony i z jakimi ustawieniami (app/modules.py)."""
+    """Wybór klienta w konfiguratorze: czy dany moduł jest włączony i z jakimi ustawieniami (app/core/modules.py)."""
 
     __tablename__ = "account_modules"
     __table_args__ = (UniqueConstraint("user_id", "module_key", name="uq_account_modules_user_module"),)
@@ -367,7 +396,7 @@ class ClientUsage(Base):
 
 # --- Środowisko pokazowe (konta demo) ---
 # Celowo osobne tabele: konta pokazowe nie mają dostępu do danych systemu, a system nie widzi ich danych.
-# Konto żyje tydzień (DemoAccount.expires_at); po wygaśnięciu jest usuwane razem z danymi (app/demo.py).
+# Konto żyje tydzień (DemoAccount.expires_at); po wygaśnięciu jest usuwane razem z danymi (app/core/demo.py).
 
 
 class DemoAccount(Base):

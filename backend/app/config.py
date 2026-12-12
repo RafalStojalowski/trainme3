@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     # przy rejestracji albo - jeśli już istnieje - przy starcie serwera.
     admin_emails: str = ""
 
-    # Hasło stałego konta administratora systemu (SYSTEM_ADMIN_EMAIL w app/roles.py), min. 12 znaków.
+    # Hasło stałego konta administratora systemu (SYSTEM_ADMIN_EMAIL w app/core/roles.py), min. 12 znaków.
     # Puste = konto nie jest zakładane przy starcie (adres i tak pozostaje zablokowany dla rejestracji).
     system_admin_password: str = ""
 

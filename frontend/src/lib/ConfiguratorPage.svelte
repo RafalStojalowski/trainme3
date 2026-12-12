@@ -28,6 +28,7 @@
     venues: "fa-building",
     reservations: "fa-calendar-days",
     cleaning: "fa-broom",
+    patient_cards: "fa-file-medical",
   };
 
   let step = $state(0);
@@ -49,6 +50,7 @@
       venues: chosen.venues,
       reservations: chosen.reservations,
       cleaning: chosen.cleaning,
+      patient_cards: chosen.patient_cards,
       require_confirmation: ws.settings.require_confirmation,
       record_calls: ws.settings.record_calls,
       use_rooms: ws.settings.use_rooms ?? true,
@@ -75,7 +77,10 @@
 
   let settings = $derived(workspace?.settings);
   let modulesByKey = $derived(Object.fromEntries((workspace?.modules ?? []).map((m) => [m.key, m])));
-  let optionalModules = $derived((workspace?.modules ?? []).filter((m) => !m.core));
+  // Karta pacjenta dotyczy wyłącznie gabinetów - w innych branżach w ogóle jej nie pokazujemy.
+  let optionalModules = $derived(
+    (workspace?.modules ?? []).filter((m) => !m.core && (m.key !== "patient_cards" || fitsVenueType(m))),
+  );
   let venueTypes = $derived(settings?.venue_types ?? []);
   let chosenVenue = $derived(venueTypes.find((v) => v.key === draft?.venue_type));
 
@@ -116,6 +121,7 @@
           venues: effective("venues"),
           reservations: effective("reservations"),
           cleaning: effective("cleaning"),
+          patient_cards: effective("patient_cards"),
           require_confirmation: draft.require_confirmation,
           record_calls: draft.record_calls,
           use_rooms: roomsOn,
@@ -139,6 +145,7 @@
     const sections = [
       { icon: "fa-headset", label: `Wirtualni asystenci (${payload.assistant_count}, ${minutes} min)` },
       { icon: "fa-comments", label: "Podsumowania rozmów" },
+      { icon: "fa-file-lines", label: "Raporty z rozmów" },
       { icon: "fa-circle-info", label: "Główne informacje" },
     ];
     if (payload.knowledge) sections.push({ icon: "fa-book-open", label: "Baza wiedzy asystentów" });
@@ -154,6 +161,7 @@
       sections.push({ icon: "fa-calendar-days", label: "Rezerwacje i kalendarz" });
     }
     if (payload.cleaning) sections.push({ icon: "fa-broom", label: "Serwis sprzątający" });
+    if (payload.patient_cards) sections.push({ icon: "fa-file-medical", label: "Karta pacjenta" });
     return sections;
   });
 

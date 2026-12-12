@@ -16,8 +16,8 @@ from sqlalchemy import delete, func, select
 from app.database import SessionLocal
 from app.models import DemoAccount, User
 from app.models import Session as SessionModel
-from app.roles import SYSTEM_ADMIN
-from app.security import hash_password
+from app.core.roles import SYSTEM_ADMIN
+from app.core.security import hash_password
 
 MIN_PASSWORD_LENGTH = 12
 
